@@ -1,5 +1,7 @@
 # Dockerfile for GoReleaser — receives a pre-built binary, no build stage needed.
-FROM gcr.io/distroless/static-debian12:nonroot
+# Pinned by digest, the same base as build/Dockerfile, so the image that
+# ships is the one CI scans and a re-run of the release builds the same base.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 COPY authserver /authserver
 

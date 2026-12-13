@@ -64,7 +64,7 @@ fails loud with an install hint if any are missing.
 
 | Tool | Version | Install (macOS / Linux) |
 |---|---|---|
-| **Go** | 1.25+ | `brew install go` / [go.dev/dl](https://go.dev/dl/) |
+| **Go** | 1.26+ | `brew install go` / [go.dev/dl](https://go.dev/dl/) |
 | **Docker** | 24+ (daemon running) | Docker Desktop / Rancher Desktop / [docker.com](https://www.docker.com/) |
 | **curl** | any | preinstalled |
 | **jq** | any | `brew install jq` / `apt install jq` |
@@ -99,7 +99,7 @@ same `make verify`, just longer first build (~1 min).
 | | |
 |---|---|
 | **Time to run** | Under a minute warm-cache (`go build` of two small binaries + AS image pull) |
-| **MCP framework** | `github.com/modelcontextprotocol/go-sdk v1.8.0` (both `before/` and `after/`) |
+| **MCP framework** | `github.com/modelcontextprotocol/go-sdk v1.9.1` (both `before/` and `after/`) |
 | **SDK** | `github.com/authplane/go-sdk/mcp v0.5.0` (in `after/` only) |
 
 ## Troubleshooting
@@ -137,7 +137,7 @@ it with `brew install jq` (macOS) or `apt install jq` (Debian/Ubuntu).
 
 **`go: cannot find module providing package github.com/authplane/go-sdk/mcp`**
 The SDK is published to the public Go module proxy as
-`github.com/authplane/go-sdk` v0.3.0. If you're behind a corporate proxy,
+`github.com/authplane/go-sdk` v0.5.0 (`go-sdk/mcp` and `go-sdk/core`). If you're behind a corporate proxy,
 configure `GOPROXY` to allow it (or set `GOPRIVATE` if you mirror SDKs
 internally).
 
@@ -226,7 +226,7 @@ The `after/` server is wired for local development. Before deploying:
 | `AUTHPLANE_ADMIN_API_KEY` | `dev-admin-key-change-me` | `openssl rand -hex 32` | Bearer for the entire admin surface. Treat like a root password. |
 | Storage | SQLite in a Docker volume | PostgreSQL (`AUTHPLANE_STORAGE_DRIVER=postgres`) | SQLite is single-instance; PostgreSQL is required for HA. |
 | Signing keys | Auto-generated in `/data/keys` | HashiCorp Vault Transit | See [`docs/guides/deploy/hashicorp-vault-transit.md`](../../../docs/guides/deploy/hashicorp-vault-transit.md). |
-| Distroless base image | `gcr.io/distroless/static-debian12:nonroot` (no tzdata) | Embed tzdata via `import _ "time/tzdata"` or switch base to `gcr.io/distroless/base-debian12:nonroot` | The static distroless variant omits `/usr/share/zoneinfo`; `time.LoadLocation("America/New_York")` silently falls back to UTC. |
+| Distroless base image | `gcr.io/distroless/static-debian13:nonroot` (no tzdata) | Embed tzdata via `import _ "time/tzdata"` or switch base to `gcr.io/distroless/base-debian13:nonroot` | The static distroless variant omits `/usr/share/zoneinfo`; `time.LoadLocation("America/New_York")` silently falls back to UTC. |
 | `must[T]` helper | Five-line generic at the bottom of `after/main.go`, `log.Fatal` on error | Explicit `if err != nil { ... }` with retry, structured log, and graceful shutdown | The helper exists to keep the auth-setup block focused; it isn't production error handling. |
 
 ## What this example deliberately does not cover

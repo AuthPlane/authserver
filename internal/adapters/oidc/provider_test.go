@@ -992,3 +992,26 @@ func TestExchangeCode_TokenEndpoint4xx_IsNotUnavailable(t *testing.T) {
 		t.Fatalf("token endpoint 400 is a credential failure, must NOT be tagged unavailable: %v", err)
 	}
 }
+
+// A whole sign-in (discovery, token exchange, ID token check against the
+// JWKS) with an IdP on 127.0.0.1, through the SSRF-safe client the server
+// builds rather than a test client: refused by default, completed with
+// WithAllowPrivateAddresses (oidc.allow_private_addresses).
+func TestExchangeCode_IdPOnPrivateAddress_WithAllowPrivateAddresses(t *testing.T) {
+	idp := newTestIDP(t)
+	defer idp.close()
+	cfg := staticConfig(idp.issuer, "test-client", "test-secret", "http://localhost/callback", nil, false, "")
+
+	if _, err := oidc.New(cfg, testResolver(), obs()).ExchangeCode(context.Background(), "code", "test-nonce", "verifier"); err == nil || !stringContains(err.Error(), "blocked connection to private IP") {
+		t.Fatalf("default client: want the SSRF guard's private-IP refusal for an IdP on 127.0.0.1, got %v", err)
+	}
+
+	claims, err := oidc.New(cfg, testResolver(), obs(), oidc.WithAllowPrivateAddresses()).
+		ExchangeCode(context.Background(), "code", "test-nonce", "verifier")
+	if err != nil {
+		t.Fatalf("ExchangeCode with the setting: %v", err)
+	}
+	if claims == nil || claims.Subject == "" {
+		t.Fatalf("no subject from the private IdP: %+v", claims)
+	}
+}

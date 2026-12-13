@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: Authplane Authserver — Public API
-  version: 0.1.0
+  version: 0.2.5
   description: |-
     Generated from the authserver handler source by `tools/docsgen`. The human-readable companion reference is `docs/reference/http-api.md`; this YAML is its OpenAPI 3.0.3 projection for tooling consumers (Swagger UI, openapi-validator, client codegen, contract testing). Run `make docs-gen` to regenerate.
 
@@ -243,6 +243,8 @@ paths:
       responses:
         "200":
           description: OK
+        "401":
+          description: Unauthorized
   /oauth/register:
     post:
       operationId: http-public-oauth-register

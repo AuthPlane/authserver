@@ -39,9 +39,24 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// openAPISpecVersion is the version stamped in `info.version`. Bump when the
-// docs-published wire surface itself moves (not every code edit).
-const openAPISpecVersion = "0.1.0"
+// chartAppVersionRE matches the `appVersion` line of the Helm chart, which the
+// release process bumps. It is the source of the OpenAPI `info.version`.
+var chartAppVersionRE = regexp.MustCompile(`(?m)^appVersion:\s*"?([^"\s#]+)"?\s*(?:#.*)?$`)
+
+// releaseVersion returns the release version stamped in `info.version`, read
+// from charts/authplane/Chart.yaml `appVersion`.
+func releaseVersion(root string) (string, error) {
+	path := filepath.Join(root, "charts", "authplane", "Chart.yaml")
+	data, err := os.ReadFile(path) //nolint:gosec // G304: fixed path under the repo root
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	m := chartAppVersionRE.FindSubmatch(data)
+	if m == nil {
+		return "", fmt.Errorf("no appVersion in %s", path)
+	}
+	return string(m[1]), nil
+}
 
 // -----------------------------------------------------------------------------
 // OpenAPI 3.0.3 document model — yaml-tagged subset just rich enough for
@@ -181,12 +196,16 @@ func runOpenAPIGen() (string, string, error) {
 	pub, adm := partitionRoutesByServer(model.Routes)
 
 	dir := filepath.Join(root, "docs", "api")
-	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: docs/ dir is world-readable by design
+	if err = os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: docs/ dir is world-readable by design
 		return "", "", fmt.Errorf("create %s: %w", dir, err)
 	}
 
-	pubDoc := buildOpenAPI("public", pub, model.DTOs)
-	admDoc := buildOpenAPI("admin", adm, model.DTOs)
+	version, err := releaseVersion(root)
+	if err != nil {
+		return "", "", err
+	}
+	pubDoc := buildOpenAPI("public", version, pub, model.DTOs)
+	admDoc := buildOpenAPI("admin", version, adm, model.DTOs)
 
 	pubPath := filepath.Join(dir, "public-api.yaml")
 	if err := writeOpenAPI(pubPath, pubDoc); err != nil {
@@ -217,7 +236,7 @@ func writeOpenAPI(path string, doc openAPIDoc) error {
 // Doc construction
 // -----------------------------------------------------------------------------
 
-func buildOpenAPI(server string, routes []httpRoute, allDTOs []httpDTO) openAPIDoc {
+func buildOpenAPI(server, version string, routes []httpRoute, allDTOs []httpDTO) openAPIDoc {
 	// Stable route order — sorted by path then method — keeps the YAML
 	// deterministic across runs so docs-check's git-diff guard is meaningful.
 	sorted := append([]httpRoute(nil), routes...)
@@ -244,7 +263,7 @@ func buildOpenAPI(server string, routes []httpRoute, allDTOs []httpDTO) openAPID
 		OpenAPI: "3.0.3",
 		Info: openAPIInfo{
 			Title:       openAPITitle(server),
-			Version:     openAPISpecVersion,
+			Version:     version,
 			Description: openAPIDescription(server),
 		},
 		Servers: []openAPIServer{{

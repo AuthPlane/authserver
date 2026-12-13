@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/authplane/authserver/internal/domain/token"
 	"github.com/authplane/authserver/internal/ports/output"
 )
 
@@ -75,6 +76,86 @@ func RunRevocationStoreTests(t *testing.T, newStores func(*testing.T) (output.Re
 		}
 		if revoked, err := rev.IsRevoked(ctx, "jti-expired"); err != nil || revoked {
 			t.Errorf("expired tracking row kept: family revocation denylisted it (IsRevoked = %v, %v)", revoked, err)
+		}
+	})
+
+	// Every tracked JTI of the user, under any family whatever its status;
+	// never another user's.
+	t.Run("RevokeByUser_BlacklistsEveryFamilyOfTheUserOnly", func(t *testing.T) {
+		rev, tokens, clients, users := newStores(t)
+		ctx := context.Background()
+		if err := clients.Create(ctx, newTestClient("client-1")); err != nil {
+			t.Fatalf("seed client-1: %v", err)
+		}
+		for _, u := range []string{"user-1", "user-2"} {
+			if err := users.Create(ctx, newTestUser(u, u+"@test.com")); err != nil {
+				t.Fatalf("seed %s: %v", u, err)
+			}
+		}
+		live, revoked, other := newTestFamily("fam-u1-live"), newTestFamily("fam-u1-revoked"), newTestFamily("fam-u2")
+		other.UserID = "user-2"
+		exp := time.Now().UTC().Add(time.Hour)
+		for fam, jti := range map[*token.Family]string{live: "jti-u1-live", revoked: "jti-u1-revoked", other: "jti-u2"} {
+			if err := tokens.CreateFamily(ctx, fam); err != nil {
+				t.Fatalf("create family %s: %v", fam.ID, err)
+			}
+			if err := rev.TrackJTI(ctx, jti, fam.ID, exp); err != nil {
+				t.Fatalf("track %s: %v", jti, err)
+			}
+		}
+		if _, err := tokens.RevokeFamily(ctx, revoked.ID); err != nil {
+			t.Fatalf("revoke family: %v", err)
+		}
+
+		for i := 0; i < 2; i++ { // idempotent
+			if err := rev.RevokeByUser(ctx, "user-1"); err != nil {
+				t.Fatalf("revoke by user (run %d): %v", i+1, err)
+			}
+		}
+		for jti, want := range map[string]bool{"jti-u1-live": true, "jti-u1-revoked": true, "jti-u2": false} {
+			if got, err := rev.IsRevoked(ctx, jti); err != nil || got != want {
+				t.Errorf("IsRevoked(%s) = %v, %v; want %v", jti, got, err, want)
+			}
+		}
+	})
+
+	// Every tracked JTI of the client, under any family whatever its status;
+	// never another client's. Used before a client is force-deleted.
+	t.Run("RevokeByClient_BlacklistsEveryFamilyOfTheClientOnly", func(t *testing.T) {
+		rev, tokens, clients, users := newStores(t)
+		ctx := context.Background()
+		for _, c := range []string{"client-1", "client-2"} {
+			if err := clients.Create(ctx, newTestClient(c)); err != nil {
+				t.Fatalf("seed %s: %v", c, err)
+			}
+		}
+		if err := users.Create(ctx, newTestUser("user-1", "user-1@test.com")); err != nil {
+			t.Fatalf("seed user-1: %v", err)
+		}
+		live, revoked, other := newTestFamily("fam-c1-live"), newTestFamily("fam-c1-revoked"), newTestFamily("fam-c2")
+		other.ClientID = "client-2"
+		exp := time.Now().UTC().Add(time.Hour)
+		for fam, jti := range map[*token.Family]string{live: "jti-c1-live", revoked: "jti-c1-revoked", other: "jti-c2"} {
+			if err := tokens.CreateFamily(ctx, fam); err != nil {
+				t.Fatalf("create family %s: %v", fam.ID, err)
+			}
+			if err := rev.TrackJTI(ctx, jti, fam.ID, exp); err != nil {
+				t.Fatalf("track %s: %v", jti, err)
+			}
+		}
+		if _, err := tokens.RevokeFamily(ctx, revoked.ID); err != nil {
+			t.Fatalf("revoke family: %v", err)
+		}
+
+		for i := 0; i < 2; i++ { // idempotent
+			if err := rev.RevokeByClient(ctx, "client-1"); err != nil {
+				t.Fatalf("revoke by client (run %d): %v", i+1, err)
+			}
+		}
+		for jti, want := range map[string]bool{"jti-c1-live": true, "jti-c1-revoked": true, "jti-c2": false} {
+			if got, err := rev.IsRevoked(ctx, jti); err != nil || got != want {
+				t.Errorf("IsRevoked(%s) = %v, %v; want %v", jti, got, err, want)
+			}
 		}
 	})
 

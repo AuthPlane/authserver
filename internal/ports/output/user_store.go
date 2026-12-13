@@ -14,6 +14,15 @@ type UserStore interface {
 	// GetByID returns a user by their ID.
 	GetByID(ctx context.Context, id string) (*user.User, error)
 
+	// LockForUpdate locks the user's row until the transaction in ctx ends,
+	// so a concurrent insert with a foreign key to the user -- a refresh
+	// family created at a code redemption or CIBA poll, a consent or
+	// broker grant, a CIBA request -- waits for it, and then sees what it did (a deleted user fails the
+	// reference). A write with no foreign key to the user, such as an
+	// issuance row, is not held back. domain.ErrUserNotFound when there is
+	// no such user. Outside a transaction it only checks the user exists.
+	LockForUpdate(ctx context.Context, id string) error
+
 	// GetByEmail returns a user by their email address.
 	GetByEmail(ctx context.Context, email string) (*user.User, error)
 

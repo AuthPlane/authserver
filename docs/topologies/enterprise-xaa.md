@@ -104,8 +104,11 @@ assertion is the consent. authserver's role is to verify and translate.
 > **Mixed-mode topology.** XAA splits its config across two layers:
 >
 > - **Policy knobs** live in YAML under `xaa:` — token expiry,
->   assertion-age window, subject mode, JWKS cache TTL. Boot-time
->   only; there is no Admin UI / CLI / REST surface for these.
+>   assertion-age window, subject mode, JWKS cache TTL. Boot-time only.
+> - **Policies** (which IdP, client, scopes and resource may get a token)
+>   are created with `POST /admin/xaa/policies`. Every change to IdPs,
+>   policies and mappings is audited as `xaa.idp_*`, `xaa.policy_*` and
+>   `xaa.mapping_*`.
 > - **The trusted-IdP registry and subject-mapping rules** live in
 >   **DB tables** — `trusted_idps` (one row per accepted issuer) and
 >   `subject_mappings` (issuer-subject → local-user mapping rules).
@@ -133,8 +136,7 @@ xaa:
 
 These are **not** in YAML. The `trusted_idps` and `subject_mappings`
 tables are populated via the admin endpoints documented in
-[enterprise-managed-auth-xaa.md](../guides/federation/enterprise-managed-auth-xaa.md) and the
-related Linear issues. Schema sketch:
+[enterprise-managed-auth-xaa.md](../guides/federation/enterprise-managed-auth-xaa.md). Schema sketch:
 
 ```sql
 trusted_idps      (id, issuer, jwks_uri, audience, enabled, …)
@@ -145,10 +147,10 @@ After XAA is enabled in YAML and trusted IdPs are registered:
 
 1. **Register the MCP** as an ordinary Mint Resource — UI / CLI / REST
    shape from [single-mcp.md](single-mcp.md).
-2. **Test against the public reproduction harness** —
+2. **Test against a real Okta org** —
    [xaa-with-okta.md](../guides/federation/xaa-with-okta.md) walks
-   through end-to-end XAA validation against Okta's public playground
-   without needing an Okta tenant.
+   through the Okta Cross App Access setup that was tested end to end,
+   and `demo/okta-xaa-live/` runs the same check against your org.
 
 ## How authserver handles it
 
@@ -156,8 +158,8 @@ After XAA is enabled in YAML and trusted IdPs are registered:
 |---|---|
 | Receive `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` | Routes to `JWTBearerService` in `internal/services/jwt_bearer.go`. |
 | Verify assertion signature | Looks up the issuer in `trusted_idps`. Fetches the IdP's JWKS (cached per `xaa.jwks_cache_ttl`); verifies `iss`, `aud`, `exp`, signature; rejects assertions whose `iat` is older than `xaa.max_assertion_age`. |
-| Resolve subject | Looks up `subject_mappings(idp_id, idp_subject)`. Hit with `local_user_id` set → use that local user. Hit with `local_user_id` empty, or miss + `xaa.subject_mode=auto_map` → use the synthetic identity `<idp_issuer>:<idp_subject>` as the subject (no `users` row is created — see `SubjectMappingService.ResolveSubject` in `internal/services/subject_mapping.go`). Miss + `subject_mode=strict` → reject with `ErrSubjectMappingNotFound`. |
-| Issue token | Mints a normal AS-issued JWT — same shape as [single-mcp.md](single-mcp.md), with `xaa.token_expiry` controlling the TTL. The fact that the upstream was a JWT-Bearer assertion is recorded in `audit_events`, not in the JWT itself. |
+| Resolve subject | Looks up `subject_mappings(idp_id, idp_subject)`. Hit with `local_user_id` set → use that local user. Hit with `local_user_id` empty, or miss + `xaa.subject_mode=auto_map` → use the synthetic identity `<idp_issuer>:<idp_subject>` as the subject (no `users` row is created — see `SubjectMappingService.ResolveSubject` in `internal/services/subject_mapping.go`). Miss + `subject_mode=strict` → reject with `ErrSubjectMappingNotFound`. A lookup that fails (the store cannot be read) is a server error in both modes: it neither falls back to the synthetic identity nor counts as a refusal. |
+| Issue token | Mints a normal AS-issued JWT — same shape as [single-mcp.md](single-mcp.md), with `xaa.token_expiry` controlling the TTL. The fact that the upstream was a JWT-Bearer assertion is recorded in `audit_events`, and the JWT carries it in the `act` claim. |
 
 Tables touched: `trusted_idps` (issuer registry), `subject_mappings`
 (issuer-subject → local-user rules), `issuances`, `audit_events`. The
@@ -171,9 +173,8 @@ synthetic `<iss>:<sub>` identity and writes no `users` row.
 
 ## Verify it
 
-Issued tokens look exactly like ordinary AS tokens — there is no
-`act` claim because the assertion was the input, not a delegation
-chain. The audit log records the JWT-Bearer issuance under
+Issued tokens look like ordinary AS tokens, plus an `act` claim:
+`act.sub` is the trusted IdP's issuer. `sub` is the mapped local user. The audit log records the JWT-Bearer issuance under
 `jwt_bearer.issued` (NOT `token.issued` — `JWTBearerService` records
 `ActionJWTBearerIssued`; denials surface as `jwt_bearer.denied`). The
 `detail` field carries the XAA-specific keys emitted by
@@ -185,6 +186,7 @@ release).
 sqlite3 data/authserver.db \
   "SELECT created_at, actor_id, action, detail FROM audit_events
    WHERE action IN ('jwt_bearer.issued','jwt_bearer.denied')
+      OR action LIKE 'xaa.%'
    ORDER BY created_at DESC LIMIT 20;"
 ```
 
@@ -204,7 +206,7 @@ sqlite3 data/authserver.db \
 - [enterprise-managed-auth-xaa.md](../guides/federation/enterprise-managed-auth-xaa.md) — full
   end-to-end setup against Okta, Entra ID, Auth0.
 - [xaa-with-okta.md](../guides/federation/xaa-with-okta.md) —
-  reproducible end-to-end test against a public IdP.
+  Cross App Access with Okta, tested end to end against a real Okta org.
 - [JWT-Bearer grant reference](../guides/federation/jwt-bearer-grant.md) — RFC 7523
   details, error cases, signature verification.
 - [oidc-federated-login.md](oidc-federated-login.md) — sibling

@@ -14,7 +14,7 @@ This page is a thin pointer; use the index below to jump to the canonical home o
 | Token Exchange (RFC 8693, delegation, fronting, agent chains) | [concepts/delegation-and-agent-chains.md](../concepts/delegation-and-agent-chains.md) · [http-api.md → `POST /oauth/token`](http-api.md#http-public-oauth-token) |
 | Broker / upstream OAuth (vending upstream-format tokens) | [guides/upstream-providers/](../guides/upstream-providers/) · [topologies/](../topologies/) |
 | Dynamic Client Registration (DCR) and CIMD auto-registration | [http-api.md → `POST /oauth/register`](http-api.md#http-public-oauth-register) · [concepts/architecture.md](../concepts/architecture.md) |
-| JWT Bearer / Cross-AS Assertion (XAA) | [guides/federation/jwt-bearer-grant.md](../guides/federation/jwt-bearer-grant.md) · [http-api.md → `POST /oauth/token`](http-api.md#http-public-oauth-token) |
+| JWT Bearer / Cross App Access (XAA) | [guides/federation/jwt-bearer-grant.md](../guides/federation/jwt-bearer-grant.md) · [http-api.md → `POST /oauth/token`](http-api.md#http-public-oauth-token) |
 | OIDC federation (upstream IdP login) | [guides/federation/oidc.md](../guides/federation/oidc.md) · [http-api.md → `GET /oidc/start`](http-api.md#http-public-oidc-start), [`GET /oidc/callback`](http-api.md#http-public-oidc-callback) |
 | DPoP (RFC 9449) sender-constrained tokens | [http-api.md → `POST /oauth/token`](http-api.md#http-public-oauth-token) · [reference/compliance.md](compliance.md) |
 | Token introspection (RFC 7662) | [http-api.md → `POST /oauth/introspect`](http-api.md#http-public-oauth-introspect) |

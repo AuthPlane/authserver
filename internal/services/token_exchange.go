@@ -1339,8 +1339,12 @@ func (s *TokenExchangeService) dispatchMint(
 	// Self-exchange skips the consent gate (no third party involved): the
 	// caller already holds a token issued to it and the subject-scope
 	// ceiling only lets scope narrow, so the exchange grants nothing the
-	// caller did not already have.
-	isSelfExchange := teCfg.AllowSelfExchange && req.ClientID == subjectClaims.ClientID
+	// caller did not already have. That holds only while the subject token
+	// is not already bound to some other resource: a token for resource A
+	// exchanged for resource B is a new grant and goes through the consent
+	// gate like any other exchange (see selfExchangeAudienceAllows).
+	isSelfExchange := teCfg.AllowSelfExchange && req.ClientID == subjectClaims.ClientID &&
+		s.selfExchangeAudienceAllows(ctx, subjectClaims.Audience, target.URI)
 
 	// An omitted scope on the direct path is not "nothing to check": the
 	// catalog check, the subject-scope ceiling and the consent coverage
@@ -2829,4 +2833,28 @@ func (s *TokenExchangeService) resolveSourceForFronting(ctx context.Context, aud
 		return src
 	}
 	return nil
+}
+
+// selfExchangeAudienceAllows reports whether a self-exchange may skip the
+// consent gate for targetURI given the subject token's audience. An audience
+// that names only this server (an identity token, or a token minted without
+// a resource) is not bound to any resource, so the self-exchange keeps its
+// documented reach. An audience that names a resource must include the
+// target: re-audiencing a token from one resource to another needs the
+// user's consent for the new one. If the issuer cannot be resolved the
+// answer is false, which sends the exchange through the consent gate.
+func (s *TokenExchangeService) selfExchangeAudienceAllows(ctx context.Context, audience []string, targetURI string) bool {
+	if targetURI != "" && slices.Contains(audience, targetURI) {
+		return true
+	}
+	selfIssuer, err := s.issuerProvider.Issuer(ctx)
+	if err != nil || selfIssuer == "" {
+		return false
+	}
+	for _, aud := range audience {
+		if aud != "" && aud != selfIssuer {
+			return false
+		}
+	}
+	return true
 }

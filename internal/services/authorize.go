@@ -180,7 +180,10 @@ func (s *AuthorizeService) StartAuthorization(ctx context.Context, req input.Aut
 	ceilingSet := !clientScopes.IsEmpty()
 
 	// Scope handling: when scope parameter is absent from the authorize request.
-	if req.Scope == "" {
+	// A value of only whitespace names no scope token (RFC 6749 §3.3: scope is
+	// a space-delimited list), so it is treated as omitted rather than slipping
+	// past both branches to a consent screen with nothing to approve.
+	if scope.Parse(req.Scope).IsEmpty() {
 		// RequireScope only matters when scope is absent, so resolve the config
 		// inside this branch — the common scope-present path skips it and can't
 		// fail on an otherwise-irrelevant config error.

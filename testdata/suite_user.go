@@ -215,6 +215,40 @@ func RunUserStoreTests(t *testing.T, newStore func(*testing.T) output.UserStore)
 		}
 	})
 
+	// The startup check that refuses an upstream IdP switch counts federated
+	// users with CountByProvider.
+	t.Run("CountByProvider", func(t *testing.T) {
+		store := newStore(t)
+		counter, ok := store.(interface {
+			CountByProvider(context.Context, user.Provider) (int, error)
+		})
+		if !ok {
+			t.Fatalf("%T has no CountByProvider", store)
+		}
+		ctx := context.Background()
+		if n, err := counter.CountByProvider(ctx, user.ProviderOIDC); err != nil || n != 0 {
+			t.Fatalf("empty store: %d, %v", n, err)
+		}
+		for i := range 2 {
+			fed := newTestUser(fmt.Sprintf("fed-%d", i), "")
+			fed.PasswordHash = ""
+			fed.Provider = user.ProviderOIDC
+			fed.ProviderSub = fmt.Sprintf("sub-%d", i)
+			if err := store.Create(ctx, fed); err != nil {
+				t.Fatalf("create federated %d: %v", i, err)
+			}
+		}
+		if err := store.Create(ctx, newTestUser("local-1", "l@example.com")); err != nil {
+			t.Fatalf("create local: %v", err)
+		}
+		if n, err := counter.CountByProvider(ctx, user.ProviderOIDC); err != nil || n != 2 {
+			t.Fatalf("oidc users: %d, %v; want 2", n, err)
+		}
+		if n, err := counter.CountByProvider(ctx, user.ProviderLocal); err != nil || n != 1 {
+			t.Fatalf("local users: %d, %v; want 1", n, err)
+		}
+	})
+
 	t.Run("UsersWithoutEmail", func(t *testing.T) {
 		store := newStore(t)
 		ctx := context.Background()

@@ -79,5 +79,9 @@ func (h *introspectHandler) handleIntrospect(w http.ResponseWriter, r *http.Requ
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+	// An active response carries sub, scope and client_id: sensitive
+	// information OAuth 2.1 §3.2.3 says must not be stored by caches.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	_ = json.NewEncoder(w).Encode(resp)
 }

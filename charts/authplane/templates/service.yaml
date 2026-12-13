@@ -11,6 +11,22 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
+  selector:
+    {{- include "authplane.selectorLabels" . | nindent 4 }}
+---
+# The Admin API (and /metrics) gets its own Service, always ClusterIP, so a
+# LoadBalancer or NodePort service.type never publishes it. Reach it through
+# adminIngress (with an allowlist) or kubectl port-forward.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "authplane.fullname" . }}-admin
+  labels:
+    {{- include "authplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admin
+spec:
+  type: ClusterIP
+  ports:
     - port: {{ .Values.service.adminPort }}
       targetPort: admin
       protocol: TCP

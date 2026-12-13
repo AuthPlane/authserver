@@ -25,6 +25,8 @@ type fakeUserStore struct {
 }
 
 func (s *fakeUserStore) Create(_ context.Context, _ *user.User) error { return nil }
+func (s *fakeUserStore) LockForUpdate(context.Context, string) error  { return nil }
+
 func (s *fakeUserStore) GetByID(ctx context.Context, id string) (*user.User, error) {
 	atomic.AddInt64(&s.calls, 1)
 	return s.getByID(ctx, id)

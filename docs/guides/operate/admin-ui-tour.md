@@ -36,7 +36,7 @@ http://<admin-host>:9001/admin/ui/
 For a local instance: `http://localhost:9001/admin/ui/`. For a kubectl-port-forward path:
 
 ```bash
-kubectl -n authplane port-forward svc/authserver 9001:9001
+kubectl -n authplane port-forward svc/authplane-admin 9001:9001
 ```
 
 ### 3. Paste the API key when prompted

@@ -14,7 +14,7 @@ Run the production Helm chart end-to-end on a local kind cluster: Postgres, OIDC
 
 - Docker Desktop (or any Docker daemon) running.
 - [`kind`](https://kind.sigs.k8s.io/), [`helm`](https://helm.sh/) 3.8+, [`kubectl`](https://kubernetes.io/docs/tasks/tools/), `jq`, `openssl`.
-- Go 1.27.4+ if you want to build the image from source (matches `go.mod`).
+- Go 1.27.5+ if you want to build the image from source (matches `go.mod`).
 - Read [Helm](helm.md) first — this page deliberately leaves chart values shallow.
 
 ## Steps
@@ -44,8 +44,8 @@ helm dependency update charts/authplane
 If the Bitnami Postgres image pull fails inside kind, pre-pull and side-load it the same way:
 
 ```bash
-docker pull bitnami/postgresql:17.2.0-debian-12-r10
-kind load docker-image bitnami/postgresql:17.2.0-debian-12-r10 --name authplane-test
+docker pull bitnamilegacy/postgresql:17.2.0-debian-12-r10
+kind load docker-image bitnamilegacy/postgresql:17.2.0-debian-12-r10 --name authplane-test
 ```
 
 The exact tag is in `charts/authplane/charts/postgresql-*.tgz`.
@@ -66,7 +66,8 @@ helm install authplane charts/authplane \
   --set secrets.adminApiKey=$(openssl rand -hex 32)
 
 kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=authplane --timeout=120s
-kubectl port-forward svc/authplane 9000:9000 9001:9001 &
+kubectl port-forward svc/authplane 9000:9000 &
+kubectl port-forward svc/authplane-admin 9001:9001 &
 ```
 
 ### 4b. Install — Postgres (closer to prod)
@@ -137,7 +138,8 @@ helm upgrade authplane charts/authplane \
 # kubectl port-forward dies on pod restart — restart it
 pkill -f "kubectl port-forward" 2>/dev/null
 kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=authplane --timeout=120s
-kubectl port-forward svc/authplane 9000:9000 9001:9001 &
+kubectl port-forward svc/authplane 9000:9000 &
+kubectl port-forward svc/authplane-admin 9001:9001 &
 ```
 
 Open `http://localhost:9000/login` in an **incognito window** (avoids stale session cookies). You should see a "Continue with Google Workspace" button.
@@ -196,7 +198,7 @@ kind delete cluster --name authplane-test
 | --- | --- | --- |
 | Pod stuck `Init:0/1` | Postgres subchart not ready (or image not in kind) | `kubectl logs -l app.kubernetes.io/name=postgresql`; pre-pull + side-load image. |
 | `ErrImagePull` for authserver | image not loaded into kind | `kind load docker-image authplane/authserver:dev --name authplane-test`. |
-| `kubectl port-forward` dies silently after `helm upgrade` | Pod replaced; old port-forward is gone | Restart: `pkill -f port-forward && kubectl port-forward svc/authplane 9000:9000 9001:9001 &`. |
+| `kubectl port-forward` dies silently after `helm upgrade` | Pod replaced; old port-forward is gone | Restart: `pkill -f port-forward`, then `kubectl port-forward svc/authplane 9000:9000 &` and `kubectl port-forward svc/authplane-admin 9001:9001 &`. |
 | OIDC login loops back to the login page | Stale session cookie from previous run | Use a fresh incognito window. |
 | Browser MCP client fails CORS | `config.server.allowed_origins` empty | Set `--set 'config.server.allowed_origins[0]=*'` for local testing. |
 | `helm test` returns 502 | Pod isn't ready yet; test pod ran too early | `kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=authplane --timeout=120s` then retry. |

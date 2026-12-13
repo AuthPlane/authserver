@@ -22,7 +22,7 @@ authserver implements the following standards. Each section lists the RFC, the r
 
 Both are conformant. §3.3 requires the authorization server to "either process the request using a pre-defined default value or fail the request indicating an invalid scope", so the two settings select between the two permitted behaviors rather than opting into a deviation.
 
-**Not implemented**: Implicit grant (§4.2), Resource Owner Password Credentials (§4.3). Only Authorization Code and Client Credentials are supported per OAuth 2.1 security requirements.
+**Not implemented**: Implicit grant (§4.2), Resource Owner Password Credentials (§4.3). Supported grants: authorization_code (with refresh_token), client_credentials, token-exchange and jwt-bearer.
 
 ### RFC 6749 §4.4 — Client Credentials Grant
 
@@ -96,6 +96,8 @@ The MCP 2026-07-28 specification deprecates DCR in favour of CIMD for clients wi
 
 **Caching**: documents are cached according to their own `Cache-Control` / `Expires` headers, bounded above by `cimd.cache_ttl` and below by a short floor; `no-store` is honoured. The cache is bounded in entries. Failed fetches are negatively cached and concurrent fetches of one document are collapsed, so an unauthenticated `/oauth/authorize` cannot drive outbound traffic at will.
 
+**Not refreshed after registration**: the cache governs fetches made while a client registers. Once a CIMD client is stored, `/oauth/authorize` serves the stored client and does not fetch the document again, so a later change to the document (a new `redirect_uri`, for example) does not take effect on its own. To pick it up, delete the client (`DELETE /admin/clients/{client_id}`); the next authorization request fetches the document and registers it again.
+
 **Configuration**: `cimd.require_https` (default `true`) governs the document URL's scheme and nothing else; `cimd.allow_private_addresses` (default `false`) governs whether the fetch may reach loopback, RFC 1918 or link-local addresses. Both are local-development escape hatches: the server refuses to boot with either relaxed unless `server.issuer` is localhost.
 
 ## Resource Indicators
@@ -152,11 +154,12 @@ Refresh tokens rotate on every use (new token issued, old consumed). Reuse of a 
 - Server-issued nonces (`DPoP-Nonce` response header) with configurable TTL
 - JTI replay prevention with database-backed store and background purge
 - `ath` (access token hash) validation on resource requests
-- Backward compatible: no DPoP proof = standard Bearer token
+- Backward compatible at issuance: no DPoP proof = standard Bearer token (a public client's DPoP-bound refresh token still needs its key, see below)
 - Introspection returns `cnf.jkt` for DPoP-bound tokens
+- Refresh tokens issued to a public client with a DPoP proof are bound to that key (§5): a refresh with no proof or another key is refused with `invalid_dpop_proof` before the token is spent. Covered by unit and integration tests; the conformance register has no row or probe for it yet
 - AS metadata: `dpop_signing_alg_values_supported`
 
-**Configuration**: `dpop.enabled` — `true` by default as of v0.2.0. Enabled means *supported*, not required: a client that presents no proof still receives a bearer token, and `dpop.require_nonce` stays `false`. Set `false` to stop advertising and accepting DPoP.
+**Configuration**: `dpop.enabled` — `true` by default as of v0.2.0. Enabled means *supported*, not required: a client that presents no proof still receives a bearer token (a refresh of a public client's DPoP-bound refresh token is the exception), and `dpop.require_nonce` stays `false`. Set `false` to stop advertising and accepting DPoP.
 
 **No deviations.**
 

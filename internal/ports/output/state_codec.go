@@ -33,7 +33,13 @@ type State struct {
 // with or otherwise malformed.
 //
 // Implementations MUST round-trip the structural fields (Redirect,
-// Nonce, Verifier, BrowserNonce, IssuedAt). Treatment of Extra is
+// Nonce, Verifier, BrowserNonce, IssuedAt) and MUST keep Verifier and
+// BrowserNonce confidential in the encoded bytes: the state travels in
+// the authorize and callback URLs, so a readable PKCE verifier or
+// browser-binding value lets anyone holding a leaked callback URL replay
+// it. A successful Decode MUST return non-empty Verifier, Nonce and
+// BrowserNonce; the callback refuses a state without them. Test doubles
+// in _test.go files are exempt. Treatment of Extra is
 // implementation-defined. Implementations MAY use ctx to resolve
 // per-request signing material; the default implementation ignores ctx.
 //

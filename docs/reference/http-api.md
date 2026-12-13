@@ -319,7 +319,7 @@ Query-string parameters per RFC 6749 §4.1.1 + PKCE (`code_challenge`, `code_cha
 **Auth** — none (public; request-body parameters identify the caller)  
 **Source** — `api/public/oauth/routes.go:184`
 
-**Request** — form-encoded `token`. **Response 200** — RFC 7662 introspection response.
+**Request** — form-encoded `token`, with client authentication. **Response 200** — RFC 7662 introspection response, sent with `Cache-Control: no-store` and `Pragma: no-cache`. **Response 401** — `invalid_client` with `WWW-Authenticate` when client authentication fails.
 
 ---
 
@@ -386,6 +386,10 @@ Query-string parameters per RFC 6749 §4.1.1 + PKCE (`code_challenge`, `code_cha
 **Auth** — none (public; request-body parameters identify the caller)  
 **Source** — `api/public/oauth/routes.go:290`
 **Query** — `redirect` (read by `handleOIDCStart`)
+
+Starts upstream sign-in: redirects (302) to the configured identity provider. `redirect` is the post-login target (default `/`), at most 944 bytes; a longer one is refused with 400 before any cookie is set. The upstream `state` is sealed (AES-256-GCM), so neither the PKCE verifier nor the browser-binding value is readable in the URL. The browser-binding cookie is `__Host-authserver_oidc_state` (`Path=/`) when the session cookie is `Secure` (always on an HTTPS deployment), `authserver_oidc_state` otherwise; `/oidc/callback` refuses a request that carries two cookies of that name.
+
+**Errors** — 400 HTML error page when the redirect parameter exceeds 944 bytes; 500 HTML error page when the session cookie settings cannot be read.
 
 ---
 
@@ -496,7 +500,9 @@ Query-string parameters per RFC 6749 §4.1.1 + PKCE (`code_challenge`, `code_cha
 **Server** — admin (:9001)  
 **Auth** — `Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY`  
 **Source** — `api/admin/routes.go:69`
-**Query** — `limit`, `offset`, `source`, `status` (read by `handleListClients`)
+**Query** — `source`, `status` (read by `handleListClients`)
+
+**Query** — `limit` 1..500 (default 50), `offset` 0 or more; anything else is a 400.
 
 **Response 200** — JSON array of [`clientView`](#dto-client-view).
 
@@ -1041,7 +1047,7 @@ Makes a new key current; the key that was current becomes the previous key, and 
 **Server** — admin (:9001)  
 **Auth** — `Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY`  
 **Source** — `api/admin/routes.go:79`
-**Query** — `client_id`, `limit`, `offset`, `user_id` (read by `handleListTokens`)
+**Query** — `client_id`, `user_id` (read by `handleListTokens`)
 
 ---
 
@@ -1061,7 +1067,7 @@ Makes a new key current; the key that was current becomes the previous key, and 
 
 **Server** — admin (:9001)  
 **Auth** — `Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY`  
-**Source** — `api/admin/ui.go:52`
+**Source** — `api/admin/ui.go:70`
 
 ---
 
@@ -1181,7 +1187,8 @@ Makes a new key current; the key that was current becomes the previous key, and 
 **Server** — admin (:9001)  
 **Auth** — `Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY`  
 **Source** — `api/admin/routes.go:88`
-**Query** — `limit`, `offset` (read by `handleListUserTokens`)
+
+**Query** — `limit` 1..500 (default 50), `offset` 0 or more; anything else is a 400.
 
 **Response 200** — `{ tokens: [...] }` (issuance summary; see `api/admin/handlers.go`).
 
@@ -1275,7 +1282,7 @@ Makes a new key current; the key that was current becomes the previous key, and 
 
 **Server** — admin (:9001)  
 **Auth** — Prometheus basic-auth (see `metrics.basic_auth_*` config)  
-**Source** — `api/admin/server.go:83`
+**Source** — `api/admin/server.go:92`
 
 **Response 200** — Prometheus text-format metrics. Basic-auth protected.
 

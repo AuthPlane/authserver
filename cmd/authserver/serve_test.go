@@ -277,3 +277,108 @@ func TestProbeSecretRefs_OIDC_InvalidName_Error(t *testing.T) {
 		t.Fatal("expected error for a ref that is not an allowed env var name, got nil")
 	}
 }
+
+func TestKeylessAdminListenAddress(t *testing.T) {
+	tests := []struct {
+		name     string
+		address  string
+		apiKey   string
+		want     string
+		wantWarn string
+	}{
+		{"keyless default port stays on loopback", ":9001", "", "127.0.0.1:9001", "listens on loopback only"},
+		{"keyless explicit all interfaces warns", "0.0.0.0:9001", "", "0.0.0.0:9001", "reachable from the network"},
+		{"keyless loopback is silent", "127.0.0.1:9001", "", "127.0.0.1:9001", ""},
+		{"with a key is silent", ":9001", "0123456789abcdef0123", ":9001", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			cfg := &config.Config{}
+			cfg.Server.Issuer = "http://localhost:9000"
+			cfg.Admin.Enabled = true
+			cfg.Admin.Address = tt.address
+			cfg.Admin.APIKey = tt.apiKey
+
+			got := keylessAdminListenAddress(logger, cfg)
+
+			out := buf.String()
+			if got != tt.want {
+				t.Fatalf("addr = %q, want %q", got, tt.want)
+			}
+			if tt.wantWarn == "" {
+				if strings.Contains(out, "level=WARN") {
+					t.Fatalf("unexpected warning:\n%s", out)
+				}
+				return
+			}
+			if !strings.Contains(out, "level=WARN") || !strings.Contains(out, tt.wantWarn) {
+				t.Fatalf("want a WARN containing %q, got:\n%s", tt.wantWarn, out)
+			}
+		})
+	}
+}
+
+func TestWarnIfOIDCPrivateAddressesAllowed(t *testing.T) {
+	tests := []struct {
+		name     string
+		oidc     config.OIDCConfig
+		wantWarn bool
+	}{
+		{"enabled + private allowed warns", config.OIDCConfig{Enabled: true, Issuer: "https://10.0.0.5", AllowPrivateAddresses: true}, true},
+		{"safe default is silent", config.OIDCConfig{Enabled: true, Issuer: "https://idp.example.com"}, false},
+		{"OIDC off is silent", config.OIDCConfig{Enabled: false, AllowPrivateAddresses: true}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			warnIfOIDCPrivateAddressesAllowed(logger, tt.oidc)
+
+			out := buf.String()
+			gotWarn := strings.Contains(out, "level=WARN") && strings.Contains(out, "oidc.allow_private_addresses=true")
+			if gotWarn != tt.wantWarn {
+				t.Fatalf("wantWarn=%v, gotWarn=%v\nlog output:\n%s", tt.wantWarn, gotWarn, out)
+			}
+			if tt.wantWarn {
+				for _, want := range []string{"AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES", "169.254.169.254", "issuer=https://10.0.0.5"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("warning should contain %q\noutput:\n%s", want, out)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestWarnIfConnectPrivateAddressesAllowed(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		connect  config.ConnectConfig
+		wantWarn bool
+	}{
+		{"private allowed warns", config.ConnectConfig{AllowPrivateAddresses: true}, true},
+		{"safe default is silent", config.ConnectConfig{}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			warnIfConnectPrivateAddressesAllowed(logger, tt.connect)
+			out := buf.String()
+			gotWarn := strings.Contains(out, "level=WARN") && strings.Contains(out, "connect.allow_private_addresses=true")
+			if gotWarn != tt.wantWarn {
+				t.Fatalf("wantWarn=%v, gotWarn=%v\nlog output:\n%s", tt.wantWarn, gotWarn, out)
+			}
+			if tt.wantWarn {
+				for _, want := range []string{"AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES", "169.254.169.254"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("warning should contain %q\noutput:\n%s", want, out)
+					}
+				}
+			}
+		})
+	}
+}

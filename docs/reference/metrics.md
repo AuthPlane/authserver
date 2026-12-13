@@ -28,8 +28,8 @@ The `Labels` column lists the OTel attributes that emit sites attach via `metric
 | `authserver_oidc_jwks_cache_misses_total` | counter | (none) | Total OIDC JWKS cache misses | `OIDCJWKSCacheMisses` in `internal/observability/metrics.go` |
 | `authserver_introspection_total` | counter | active (bool) | Total token introspections | `IntrospectionTotal` in `internal/observability/metrics.go` |
 | `authserver_key_rotation_total` | counter | (none) | Total signing key rotations | `KeyRotationTotal` in `internal/observability/metrics.go` |
-| `authserver_upstream_token_issued_total` | counter | provider, resource | Total upstream-format access tokens vended to MCP clients | `UpstreamTokenIssuedTotal` in `internal/observability/metrics.go` |
-| `authserver_upstream_token_refresh_total` | counter | provider, outcome | Total upstream auto-refresh operations against persisted credentials | `UpstreamTokenRefreshTotal` in `internal/observability/metrics.go` |
+| `authserver_upstream_token_issued_total` | counter | provider, resource | **Registered but not recorded yet; always 0.** Total upstream-format access tokens vended to MCP clients | `UpstreamTokenIssuedTotal` in `internal/observability/metrics.go` |
+| `authserver_upstream_token_refresh_total` | counter | provider, outcome | **Registered but not recorded yet; always 0.** Total upstream auto-refresh operations against persisted credentials | `UpstreamTokenRefreshTotal` in `internal/observability/metrics.go` |
 | `authserver_connection_connect_total` | counter | provider | Total upstream-connection connect operations | `ConnectionConnectTotal` in `internal/observability/metrics.go` |
 | `authserver_connection_disconnect_total` | counter | provider | Total upstream-connection disconnect operations | `ConnectionDisconnectTotal` in `internal/observability/metrics.go` |
 | `authplane_client_credentials_issued_total` | counter | (none) | Total client credentials tokens issued | `ClientCredentialsIssued` in `internal/observability/metrics.go` |
@@ -42,8 +42,8 @@ The `Labels` column lists the OTel attributes that emit sites attach via `metric
 | `authplane_xaa_policy_evaluation_total` | counter | outcome | Total XAA policy evaluations | `XAAPolicyEvaluationTotal` in `internal/observability/metrics.go` |
 | `authplane_xaa_idp_operations_total` | counter | op | Total XAA IdP management operations | `XAAIDPOperationsTotal` in `internal/observability/metrics.go` |
 | `authplane_xaa_subject_resolutions_total` | counter | outcome | Total XAA subject mapping resolutions | `XAASubjectResolutions` in `internal/observability/metrics.go` |
-| `authplane_resource_server_ops_total` | counter | op | Total resource server admin operations | `ResourceServerOps` in `internal/observability/metrics.go` |
-| `authplane_allowlist_ops_total` | counter | op | Total cross-client allowlist admin operations | `AllowlistOps` in `internal/observability/metrics.go` |
+| `authplane_resource_server_ops_total` | counter | op | **Registered but not recorded yet; always 0.** Total resource server admin operations | `ResourceServerOps` in `internal/observability/metrics.go` |
+| `authplane_allowlist_ops_total` | counter | op | **Registered but not recorded yet; always 0.** Total cross-client allowlist admin operations | `AllowlistOps` in `internal/observability/metrics.go` |
 | `authserver_http_requests_total` | counter | http_method, http_route, http_status_code (OTel `http.method` / `http.route` / `http.status_code`, exported with underscores). `http_route` is the matched route pattern, or `unmatched` for a request no route matched (404, 405, 429, 431); `http_method` is `_OTHER` for a non-standard method | Total HTTP requests | `HTTPRequestsTotal` in `internal/observability/metrics.go` |
 
 ## Histograms (seconds)
@@ -57,15 +57,15 @@ The `Labels` column lists the OTel attributes that emit sites attach via `metric
 | `authserver_oidc_exchange_duration_seconds` | histogram | outcome | OIDC code exchange and ID token verification duration | `OIDCExchangeDuration` in `internal/observability/metrics.go` |
 | `authserver_introspection_duration_seconds` | histogram | (none) | Token introspection duration | `IntrospectionDuration` in `internal/observability/metrics.go` |
 | `authserver_key_reload_duration_seconds` | histogram | (none) | JWKS cache reload duration | `KeyReloadDuration` in `internal/observability/metrics.go` |
-| `authserver_upstream_token_issuance_duration_seconds` | histogram | provider | Upstream-format token issuance duration | `UpstreamTokenIssuanceDuration` in `internal/observability/metrics.go` |
+| `authserver_upstream_token_issuance_duration_seconds` | histogram | provider | **Registered but not recorded yet; always 0.** Upstream-format token issuance duration | `UpstreamTokenIssuanceDuration` in `internal/observability/metrics.go` |
 | `authserver_http_request_duration_seconds` | histogram | http_method, http_route, http_status_code (same attributes as `authserver_http_requests_total`) | HTTP request duration | `HTTPRequestDuration` in `internal/observability/metrics.go` |
 
 ## Gauges (UpDownCounters)
 
 | Name | Type | Labels | Description | Source |
 | --- | --- | --- | --- | --- |
-| `authserver_active_clients` | gauge | (none) | Current active client count | `ActiveClients` in `internal/observability/metrics.go` |
-| `authserver_active_token_families` | gauge | (none) | Current active token family count | `ActiveTokenFamilies` in `internal/observability/metrics.go` |
+| `authserver_active_clients` | gauge | (none) | **Registered but not recorded yet; always 0.** Current active client count | `ActiveClients` in `internal/observability/metrics.go` |
+| `authserver_active_token_families` | gauge | (none) | **Registered but not recorded yet; always 0.** Current active token family count | `ActiveTokenFamilies` in `internal/observability/metrics.go` |
 
 ## See also
 

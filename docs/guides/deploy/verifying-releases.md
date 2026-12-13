@@ -14,7 +14,7 @@ produced it.
 
 You need [cosign installed](https://docs.sigstore.dev/system_config/installation/).
 
-Throughout, replace `0.1.2` with the release you are verifying. Archives use
+Throughout, replace `0.2.5` with the release you are verifying. Archives use
 the version without a leading `v`; the git tag has one.
 
 ## Release artifacts
@@ -33,8 +33,8 @@ the second step verifies nothing about origin.
 ## Verify a binary release
 
 ```bash
-VERSION=0.1.2
-BASE="https://github.com/authplane/authserver/releases/download/v${VERSION}"
+VERSION=0.2.5
+BASE="https://github.com/AuthPlane/authserver/releases/download/v${VERSION}"
 curl -fsSLO "${BASE}/authserver_${VERSION}_linux_amd64.tar.gz"
 curl -fsSLO "${BASE}/checksums.txt"
 curl -fsSLO "${BASE}/checksums.txt.sig"
@@ -60,7 +60,7 @@ Step 2 — check the archive against the now-trusted checksums:
 sha256sum --ignore-missing -c checksums.txt
 ```
 
-Expect `authserver_0.1.2_linux_amd64.tar.gz: OK`. On macOS, `shasum -a 256 -c`.
+Expect `authserver_0.2.5_linux_amd64.tar.gz: OK`. On macOS, `shasum -a 256 -c`.
 
 Both steps must pass. Step 1 without step 2 proves a `checksums.txt` you may
 not have compared anything against; step 2 without step 1 proves only internal
@@ -70,16 +70,16 @@ consistency between two files an attacker could have replaced together.
 
 ```bash
 cosign verify \
-  --certificate-identity "https://github.com/AuthPlane/authserver/.github/workflows/release.yml@refs/tags/v0.1.2" \
+  --certificate-identity "https://github.com/AuthPlane/authserver/.github/workflows/release.yml@refs/tags/v0.2.5" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  authplane/authserver:0.1.2
+  authplane/authserver:0.2.5
 ```
 
 Pin by digest in production so the tag cannot be repointed after you verify it:
 
 ```bash
-docker pull authplane/authserver:0.1.2
-docker inspect --format='{{index .RepoDigests 0}}' authplane/authserver:0.1.2
+docker pull authplane/authserver:0.2.5
+docker inspect --format='{{index .RepoDigests 0}}' authplane/authserver:0.2.5
 ```
 
 ## Inspect the SBOM
@@ -88,8 +88,8 @@ Each archive has a CycloneDX SBOM listing its dependencies — useful for feedin
 a scanner or answering "does this release contain X?".
 
 ```bash
-curl -fsSLO "https://github.com/authplane/authserver/releases/download/v0.1.2/authserver_0.1.2_linux_amd64.tar.gz.sbom.json"
-grep -o '"name":"[^"]*"' authserver_0.1.2_linux_amd64.tar.gz.sbom.json | sort -u | head
+curl -fsSLO "https://github.com/AuthPlane/authserver/releases/download/v0.2.5/authserver_0.2.5_linux_amd64.tar.gz.sbom.json"
+grep -o '"name":"[^"]*"' authserver_0.2.5_linux_amd64.tar.gz.sbom.json | sort -u | head
 ```
 
 The SBOM is covered by `checksums.txt`, so verify that first if you intend to

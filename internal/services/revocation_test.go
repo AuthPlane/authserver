@@ -679,3 +679,34 @@ func TestRevocation_AccessToken_MetricReason(t *testing.T) {
 		t.Errorf("explicit_access = %d, want 1", got)
 	}
 }
+
+type failingClientLookup struct{ output.ClientStore }
+
+func (failingClientLookup) GetByID(context.Context, string) (*client.Client, error) {
+	return nil, errors.New("client store unavailable")
+}
+
+// A client store that cannot answer is a store fault (503 at the
+// endpoint), not invalid_client: the caller's credentials were never
+// checked, and RFC 7009 §2.2.1 tells the client to retry.
+func TestRevocation_ClientStoreFailure_IsNotInvalidClient(t *testing.T) {
+	base := newRevocationTestSetup(t)
+	c, _, refreshPlain := base.createClientAndFamily(t, true)
+	st := base.stores.Stores
+	svc := services.NewRevocationService(st.Token, failingClientLookup{st.Client}, st.MachineToken, nil,
+		staticIssuerForTest(""), testObs(), base.auditSvc, st.Revocation)
+
+	err := svc.RevokeToken(context.Background(), input.RevokeRequest{Token: refreshPlain, ClientID: c.ID})
+	if err == nil || errors.Is(err, domain.ErrInvalidClient) {
+		t.Fatalf("err = %v, want a store error, not invalid_client", err)
+	}
+}
+
+// An unknown client is still invalid_client.
+func TestRevocation_UnknownClient_IsInvalidClient(t *testing.T) {
+	base := newRevocationTestSetup(t)
+	err := base.revokeSvc.RevokeToken(context.Background(), input.RevokeRequest{Token: "anything", ClientID: "no-such-client"})
+	if !errors.Is(err, domain.ErrInvalidClient) {
+		t.Fatalf("err = %v, want invalid_client", err)
+	}
+}

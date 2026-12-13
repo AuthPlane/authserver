@@ -107,12 +107,20 @@ holds a session for the user, the rest is the standard
 > [single-mcp.md](single-mcp.md) Configure section.)
 >
 > **Single-provider.** The default configuration supports one upstream
-> OIDC IdP at a time.
+> OIDC IdP at a time. The server records the upstream on first start and
+> refuses to start if `oidc:` points at another one while federated users
+> exist. If it is the same provider under a new address, run
+> `authserver oidc rebind --confirm`.
 
 Full per-provider setup with screenshots and gotchas:
 [oidc.md](../guides/federation/oidc.md). The relevant YAML shape
 (every key matches the `OIDCConfig` struct in
 `internal/config/config.go`):
+
+A provider without discovery or ID tokens (Facebook, GitHub) uses `protocol: oauth2`
+plus `authorization_endpoint`, `token_endpoint`, `userinfo_endpoint` and
+`claims.*`; see [oauth2.md](../guides/federation/oauth2.md). The callback
+then reads the user from userinfo instead of verifying an ID token.
 
 ```yaml
 oidc:
@@ -141,7 +149,7 @@ provisioning behavior.
 | Phase | AS-side state |
 |---|---|
 | Login click | AS (via the federation service `internal/services/oidc.go`) redirects to the provider's authorize URL with PKCE. |
-| Callback | AS exchanges the auth code for an ID token at the provider's `token_url`. Validates ID-token signature against the provider's JWKS. |
+| Callback | AS exchanges the auth code for an ID token at the provider's `token_url`. Validates ID-token signature against the provider's JWKS. (With `protocol: oauth2` there is no ID token: the user is read from the userinfo endpoint.) |
 | User reconciliation | Looks up `users` by (`provider`, `provider_sub`). If new, creates a `users` row with the upstream `email`, or with no email (NULL) when the IdP sends none. Never matches by email: if the upstream email already belongs to another account, the login is refused (HTTP 409) and audited with `reason=email_in_use`. |
 | Audit | Emits `audit_events.action = user.oidc_login` on success, `user.oidc_login_failed` on rejection. |
 | Session | Establishes an AS browser session for the user. |

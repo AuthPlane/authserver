@@ -34,8 +34,8 @@ func main() {
 	// `NewAdapter` does AS metadata discovery + JWKS fetch. The AS MUST
 	// be reachable here or `must(...)` will log.Fatal and the process
 	// will exit before reaching net/http.ListenAndServe. The example's
-	// docker-compose uses `depends_on:` + a healthcheck so this race
-	// never fires (see docker-compose.yml). If you run outside compose,
+	// docker-compose uses `depends_on:` and `restart: unless-stopped`, so
+	// a start before the AS is ready is retried (see docker-compose.yml). If you run outside compose,
 	// either bring the AS up first or wrap the call:
 	//
 	//     var adapter *authplanemcp.Adapter

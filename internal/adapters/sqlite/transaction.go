@@ -34,6 +34,17 @@ func (tm *TransactionManager) WithTransaction(ctx context.Context, fn func(ctx c
 
 	txCtx := context.WithValue(ctx, txContextKey{}, tx)
 
+	// Roll back if fn panics. The HTTP recover middleware keeps the process
+	// up, so without this the transaction stayed open, and on SQLite (one
+	// connection) every later query blocked until restart. Rollback after a
+	// commit or an earlier rollback is a no-op (sql.ErrTxDone).
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback()
+			panic(p)
+		}
+	}()
+
 	if err := fn(txCtx); err != nil {
 		_ = tx.Rollback()
 		return err

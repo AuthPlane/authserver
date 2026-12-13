@@ -26,6 +26,13 @@ func TestValidEnvVarName(t *testing.T) {
 		"wrong_prefix":    "FOO_BAR",
 		"leading_digit":   "CONNECTOR_1FOO",
 		"trailing_dollar": "CONNECTOR_FOO$",
+		// The server's own Vault credentials must never resolve as a
+		// broker client secret (they would be sent to the provider's
+		// token_url, which an admin chooses).
+		"server_vault_token":     "AUTHPLANE_VAULT_TOKEN",
+		"server_vault_secret_id": "AUTHPLANE_VAULT_APPROLE_SECRET_ID",
+		"server_vault_role_id":   "AUTHPLANE_VAULT_APPROLE_ROLE_ID",
+		"server_vault_addr":      "AUTHPLANE_VAULT_ADDR",
 	}
 	for name, s := range reject {
 		t.Run("reject/"+name, func(t *testing.T) {
@@ -97,5 +104,19 @@ func TestValidateExtraAuthParams_RejectsOversizedValue(t *testing.T) {
 	err := ValidateExtraAuthParams(map[string]string{"access_type": longVal})
 	if err == nil || !strings.Contains(err.Error(), "too long") {
 		t.Fatalf("expected value-too-long error, got %v", err)
+	}
+}
+
+// Env vars the server's own config names for its secrets (for example the
+// data-encryption master key's key_env) are refused once reserved, whatever
+// they are called.
+func TestValidEnvVarName_ReservedNamesRefused(t *testing.T) {
+	const name = "AUTHPLANE_VAULT_TEST_RESERVED_MASTER_KEY"
+	if !ValidEnvVarName(name) {
+		t.Fatalf("%s should match the pattern before it is reserved", name)
+	}
+	ReserveEnvVarNames(name, "")
+	if ValidEnvVarName(name) {
+		t.Errorf("%s accepted after ReserveEnvVarNames", name)
 	}
 }

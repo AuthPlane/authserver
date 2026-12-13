@@ -106,7 +106,7 @@ describe what's happening so you can reproduce the flow by hand.
    [`docs/reference/cli.md#cli-admin-resource-create`](../../../docs/reference/cli.md#cli-admin-resource-create)):
 
    ```bash
-   ( docker exec authplane-tier01-as /authserver admin resource create \
+   ( docker exec authplane-tier01-as /authserver admin resource create --config /config.yaml \
      --slug demo-mcp \
      --uri http://localhost:8080/mcp \
      --backend-kind mint \

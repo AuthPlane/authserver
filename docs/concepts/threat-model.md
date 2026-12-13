@@ -58,7 +58,7 @@ flowchart TB
 - **10-minute expiry**: The window to attempt an attack is very small.
 - **Exact redirect URI matching**: No wildcards, no prefix matching, no normalization tricks. The redirect goes exactly where it was registered.
 
-**What to monitor**: `authplane_auth_code_exchange_total` with `result=failure` — a spike means someone is trying to replay codes.
+**What to monitor**: `authserver_auth_code_reuse_total` and the audit action `auth_code.reused` — a spike means someone is replaying authorization codes.
 
 ### T2: Refresh token theft and replay
 
@@ -81,7 +81,7 @@ flowchart TB
 - **CIMD validation**: For URL-based client IDs, authserver fetches and validates the client metadata document.
 - **Client suspension**: The admin API can immediately suspend any client.
 
-**What to monitor**: DCR registration rate — `authplane_dcr_registrations_total`. A sudden spike means someone may be trying to register malicious clients.
+**What to monitor**: DCR registration rate — `authserver_clients_registered_total{source="dcr"}`. A sudden spike means someone may be trying to register malicious clients.
 
 ### T4: Session hijacking
 
@@ -108,7 +108,7 @@ flowchart TB
   the source address, and it gates `POST /login` only — a locked-out account never affects
   token issuance, discovery or JWKS, for that user or any other. A successful login clears
   accumulated failures.
-- **bcrypt hashing**: Each password check takes ~100ms, making brute force computationally
+- **bcrypt hashing**: Each password check takes about 200ms (bcrypt cost 12), making brute force computationally
   expensive. The lockout is checked before hashing, so blocked attempts cost nothing.
 
 **What to monitor**: `auth.locked_out` events in the audit log.
@@ -128,7 +128,7 @@ opt-in trusted-proxy configuration, which authserver does not currently offer.
 **Why it fails**:
 - **Exact string match**: The redirect URI must be character-for-character identical to what was registered. `https://app.example.com/callback` won't match `https://app.example.com/callback/extra`.
 - **Error page, not redirect**: When the redirect URI is invalid, authserver shows an error page instead of redirecting. This prevents the open redirect entirely.
-- **Internal redirects validated**: The login page's `next` parameter is validated by `safeRedirect()` to prevent redirect-to-external-site attacks.
+- **Internal redirects validated**: The login page's `redirect` parameter is checked by `shared.SafeRedirect` so it can only name a path on this server.
 
 ### T7: JWKS spoofing
 
@@ -147,6 +147,7 @@ opt-in trusted-proxy configuration, which authserver does not currently offer.
 
 **Why it fails** (when properly deployed):
 - **Separate port**: The admin API runs on `:9001`, not `:9000`. You can firewall them independently.
+- **Loopback by default**: with no `admin.api_key` and a localhost issuer the admin listener binds 127.0.0.1 (an address with a host is used as written).
 - **API key required**: In production, every admin request needs a valid API key in the `Authorization: Bearer` header.
 - **Audit logged**: Every admin action is recorded — you can trace what happened.
 
@@ -218,7 +219,7 @@ opt-in trusted-proxy configuration, which authserver does not currently offer.
 - **JTI uniqueness**: Every DPoP proof must carry a unique `jti`. Duplicates return `ErrDPoPReplay`.
 - **Database-backed replay prevention**: `DPoPNonceStore.ConsumeJTI()` atomically checks and records each `jti`.
 - **Server-issued nonce**: When `require_nonce: true`, each proof must include a fresh nonce from the server, binding it to a narrow time window.
-- **`iat` freshness**: Proofs with timestamps outside the `proof_lifetime` window (default: 2 minutes) are rejected.
+- **`iat` freshness**: Proofs with timestamps outside the `proof_lifetime` window (default: 60 seconds) are rejected.
 
 **What to monitor**: `authplane_dpop_proofs_rejected_total` with `reason=replay` — any non-zero value means someone is replaying proofs.
 
@@ -301,6 +302,19 @@ all, or turn CIMD off with `cimd.enabled: false`.
 **What to monitor**: `authserver_cimd_fetch_suppressed_total`. A sustained rate
 means someone is driving fetches, not that clients are registering.
 
+### T20: Upstream sign-in state replay
+
+**Scenario**: An attacker captures or guesses the callback URL of a federated
+sign-in and replays it, or plants it in a victim's browser, to complete a login
+the victim did not start.
+
+**Why it fails**:
+- **Sealed state**: The `state` sent to the identity provider is sealed with
+  AES-256-GCM, so it cannot be read or forged without the server's key.
+- **Cookie binding**: The state is tied to a `__Host-authserver_oidc_state`
+  cookie in the browser that started the sign-in, so a leaked callback URL
+  cannot be replayed from another browser.
+
 ---
 
 ## What to monitor in production
@@ -315,7 +329,7 @@ These are the signals that tell you something might be wrong:
 | DPoP replay attempts | `authplane_dpop_proofs_rejected_total{reason=replay}` | Someone is replaying captured DPoP proofs. |
 | Token exchange denials | `authplane_token_exchange_denied_total` | Unauthorized exchange attempts. Check the `reason` label. |
 | Machine token denials | `authplane_client_credentials_denied_total` | Clients trying grants they're not authorized for. |
-| Admin API audit events | Audit log: `action=client_registered`, `client_suspended`, etc. | Track all administrative changes. |
+| Admin API audit events | Audit log: `action=client.registered`, `client.suspended`, `client.revoked`, etc. | Track all administrative changes. |
 | CIMD fetches being driven | `authserver_cimd_fetch_suppressed_total` | Someone is pointing `/oauth/authorize` at URLs of their choosing. `reason=capacity` means the global in-flight limit is saturating. |
 
 ---

@@ -40,12 +40,22 @@ The `Detail` column lists the keys you can expect to see in the canonical `key=v
 | `client.updated` | `(empty)` | `UpdateClient` in `internal/services/admin.go` | `WHERE action='client.updated'` |
 | `client.suspended` | `(empty)` | `SuspendClient` in `internal/services/admin.go` | `WHERE action='client.suspended'` |
 | `client.revoked` | `(empty)` | `RevokeClient` in `internal/services/admin.go` | `WHERE action='client.revoked'` |
+| `client.reactivated` | `(empty)` | `ReactivateClient` in `internal/services/admin.go` | `WHERE action='client.reactivated'` |
 | `client.deleted` | `force` | `DeleteClient` in `internal/services/admin.go` | `WHERE action='client.deleted'` |
 | `user.created` | `user` | `internal/services/admin.go` (`CreateUser`) | `WHERE action='user.created'` |
 | `user.updated` | `user` | `UpdateUser` in `internal/services/admin.go` | `WHERE action='user.updated'` |
-| `user.deleted` | `user force` | `DeleteUser` in `internal/services/admin.go` | `WHERE action='user.deleted'` |
+| `user.deleted` | `user force revoked issuances` (`revoked` counts the refresh families revoked, `issuances` the Mint issuances) | `DeleteUser` in `internal/services/admin.go` | `WHERE action='user.deleted'` |
 | `user.disabled` | `user` | `DisableUser` in `internal/services/admin.go` | `WHERE action='user.disabled'` |
-| `user.force_logout` | `user revoked` | `ForceLogoutUser` in `internal/services/admin.go` | `WHERE action='user.force_logout'` |
+| `user.enabled` | `user` | `EnableUser` in `internal/services/admin.go` | `WHERE action='user.enabled'` |
+| `xaa.idp_registered` | `idp issuer` | `RegisterIDP` in `internal/services/xaa_idp.go` | `WHERE action LIKE 'xaa.idp_%'` (who changed the set of trusted IdPs) |
+| `xaa.idp_updated` | `idp enabled` | `UpdateIDP` in `internal/services/xaa_idp.go` | `WHERE action='xaa.idp_updated'` |
+| `xaa.idp_deleted` | `idp issuer` | `DeleteIDP` in `internal/services/xaa_idp.go` | `WHERE action='xaa.idp_deleted'` |
+| `xaa.policy_created` | `policy idp` | `CreatePolicy` in `internal/services/xaa_policy.go` | `WHERE action LIKE 'xaa.policy_%'` |
+| `xaa.policy_updated` | `policy idp enabled` | `UpdatePolicy` in `internal/services/xaa_policy.go` | `WHERE action='xaa.policy_updated'` |
+| `xaa.policy_deleted` | `policy` | `DeletePolicy` in `internal/services/xaa_policy.go` | `WHERE action='xaa.policy_deleted'` |
+| `xaa.mapping_created` | `mapping idp local_user` | `CreateMapping` in `internal/services/subject_mapping.go` | `WHERE action LIKE 'xaa.mapping_%'` |
+| `xaa.mapping_deleted` | `mapping` | `DeleteMapping` in `internal/services/subject_mapping.go` | `WHERE action='xaa.mapping_deleted'` |
+| `user.force_logout` | `user revoked issuances [incomplete] [delete]` (`incomplete=true`: the revocation failed part-way after revoking the families counted, so retry it; `delete=failed`: a forced delete revoked the user's tokens, then failed to delete the user; both: a forced delete's revocation failed part-way and the delete was not attempted) | `ForceLogoutUser` and `DeleteUser` in `internal/services/admin.go` | `WHERE action='user.force_logout' AND detail LIKE '%delete=failed%'` |
 | `user.login` | `(empty)` | `internal/services/user_auth.go` (`Authenticate`) | `WHERE action='user.login'` |
 | `user.login_failed` | `reason` (`user_not_found` \| `user_disabled` \| `user_not_local` \| `invalid_credentials` \| `unusable_stored_hash`). The submitted address is not recorded. **`actor_id` is set** — see the note below | `internal/services/user_auth.go` (`denyLogin`) | `WHERE action='user.login_failed'` |
 | `auth.locked_out` | `until` (the submitted address is not recorded; `ip` carries the source) | `api/public/oauth/login.go` (`recordLockout`) | `WHERE action='auth.locked_out'` |
@@ -53,7 +63,7 @@ The `Detail` column lists the keys you can expect to see in the canonical `key=v
 | `key.rotated` | `admin rotated signing key: kid=<kid>` (free text, not `key=value`) | `handleRotateKey` in `api/admin/keys.go` | `WHERE action='key.rotated'` |
 | `dcr.mode_updated` | `dcr mode changed from <old> to <new>` (free text) | `handleUpdateDCRSettings` in `api/admin/dcr.go` | `WHERE action='dcr.mode_updated'` |
 | `user.oidc_login` | `(empty)` | `AuthenticateOIDC` in `internal/services/oidc.go` | `WHERE action='user.oidc_login'` |
-| `user.oidc_login_failed` | `code exchange failed` \| `user disabled` | `AuthenticateOIDC` in `internal/services/oidc.go` | `WHERE action='user.oidc_login_failed'` |
+| `user.oidc_login_failed` | `code exchange failed` \| `user disabled` \| `reason=store_error [provider_sub]` \| `reason=email_in_use provider_sub` | `AuthenticateOIDC` in `internal/services/oidc.go` | `WHERE action='user.oidc_login_failed'` |
 | `resource.created` | `id slug` | `Create` in `internal/services/resource_admin.go` | `WHERE action='resource.created'` |
 | `resource.patched` | `id slug fields` | `Patch` in `internal/services/resource_admin.go` | `WHERE action='resource.patched' AND detail LIKE '%fields=scope_catalog%'` |
 | `resource.deleted` | `id slug [cascaded_links]` | `DeleteWithCascade` in `internal/services/resource_admin.go` | `WHERE action='resource.deleted'` |

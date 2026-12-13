@@ -1143,3 +1143,124 @@ func sumPoints(points []metricdata.DataPoint[int64]) int64 {
 	}
 	return n
 }
+
+// TestToken_Refresh_RejectedDPoPProof_KeepsTheRefreshToken: a proof the
+// server rejects (here a wrong htu; the use_dpop_nonce challenge takes the
+// same path) must not spend the refresh token. The client's corrected retry
+// then succeeds instead of tripping reuse detection and revoking the family.
+func TestToken_Refresh_RejectedDPoPProof_KeepsTheRefreshToken(t *testing.T) {
+	setup := newDPoPTokenTestSetup(t)
+	c, code, verifier := setup.createSessionWithCode(t)
+
+	resp1, err := setup.tokenSvc.ExchangeCode(context.Background(), input.ExchangeCodeRequest{
+		Code:         code,
+		RedirectURI:  "https://app.example.com/callback",
+		ClientID:     c.ID,
+		CodeVerifier: verifier,
+	})
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+
+	badProof := setup.createDPoPProof(t, "POST", "https://elsewhere.example.com/oauth/token")
+	if _, err := setup.tokenSvc.RefreshToken(context.Background(), input.RefreshTokenRequest{
+		RefreshToken: resp1.RefreshToken,
+		ClientID:     c.ID,
+		DPoPProof:    badProof,
+		HTTPMethod:   "POST",
+		HTTPURL:      "https://auth.example.com/oauth/token",
+	}); err == nil {
+		t.Fatal("refresh with a proof for another URL: want an error, got none")
+	}
+
+	goodProof := setup.createDPoPProof(t, "POST", "https://auth.example.com/oauth/token")
+	resp2, err := setup.tokenSvc.RefreshToken(context.Background(), input.RefreshTokenRequest{
+		RefreshToken: resp1.RefreshToken,
+		ClientID:     c.ID,
+		DPoPProof:    goodProof,
+		HTTPMethod:   "POST",
+		HTTPURL:      "https://auth.example.com/oauth/token",
+	})
+	if err != nil {
+		t.Fatalf("retry with a valid proof after a rejected one: %v", err)
+	}
+	if resp2.TokenType != "DPoP" {
+		t.Errorf("token_type: got %q, want DPoP", resp2.TokenType)
+	}
+}
+
+// RFC 9449 §5: a refresh token issued under DPoP to a public client is bound
+// to that key. Refreshing without a proof, or with a proof for another key, is
+// refused before the token is spent, so the family survives and the holder of
+// the key can still refresh. The rotated token stays bound.
+func TestToken_Refresh_PublicClientRefreshTokenIsBoundToDPoPKey(t *testing.T) {
+	setup := newDPoPTokenTestSetup(t)
+	c, code, verifier := setup.createSessionWithCode(t)
+	ctx := context.Background()
+	const tokenURL = "https://auth.example.com/oauth/token"
+
+	resp1, err := setup.tokenSvc.ExchangeCode(ctx, input.ExchangeCodeRequest{
+		Code: code, RedirectURI: "https://app.example.com/callback", ClientID: c.ID, CodeVerifier: verifier,
+		DPoPProof: setup.createDPoPProof(t, "POST", tokenURL), HTTPMethod: "POST", HTTPURL: tokenURL,
+	})
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+
+	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	for name, proof := range map[string]string{
+		"no proof":            "",
+		"another key's proof": freshDPoPProof(t, otherKey, "POST", tokenURL),
+	} {
+		_, err := setup.tokenSvc.RefreshToken(ctx, input.RefreshTokenRequest{
+			RefreshToken: resp1.RefreshToken, ClientID: c.ID,
+			DPoPProof: proof, HTTPMethod: "POST", HTTPURL: tokenURL,
+		})
+		if !errors.Is(err, domain.ErrDPoPKeyMismatch) {
+			t.Fatalf("refresh with %s: err = %v, want ErrDPoPKeyMismatch", name, err)
+		}
+	}
+
+	resp2, err := setup.tokenSvc.RefreshToken(ctx, input.RefreshTokenRequest{
+		RefreshToken: resp1.RefreshToken, ClientID: c.ID,
+		DPoPProof: setup.createDPoPProof(t, "POST", tokenURL), HTTPMethod: "POST", HTTPURL: tokenURL,
+	})
+	if err != nil {
+		t.Fatalf("refresh with the bound key after refused attempts: %v", err)
+	}
+	if resp2.TokenType != "DPoP" {
+		t.Errorf("token_type = %q, want DPoP", resp2.TokenType)
+	}
+
+	// The rotated refresh token is bound to the same key.
+	if _, err := setup.tokenSvc.RefreshToken(ctx, input.RefreshTokenRequest{
+		RefreshToken: resp2.RefreshToken, ClientID: c.ID, HTTPMethod: "POST", HTTPURL: tokenURL,
+	}); !errors.Is(err, domain.ErrDPoPKeyMismatch) {
+		t.Fatalf("rotated token without a proof: err = %v, want ErrDPoPKeyMismatch", err)
+	}
+}
+
+// A refresh token issued without DPoP stays unbound: refreshing it without a
+// proof still works, as before.
+func TestToken_Refresh_UnboundRefreshTokenStillRefreshesWithoutProof(t *testing.T) {
+	setup := newDPoPTokenTestSetup(t)
+	c, code, verifier := setup.createSessionWithCode(t)
+	ctx := context.Background()
+
+	resp1, err := setup.tokenSvc.ExchangeCode(ctx, input.ExchangeCodeRequest{
+		Code: code, RedirectURI: "https://app.example.com/callback", ClientID: c.ID, CodeVerifier: verifier,
+	})
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	resp2, err := setup.tokenSvc.RefreshToken(ctx, input.RefreshTokenRequest{RefreshToken: resp1.RefreshToken, ClientID: c.ID})
+	if err != nil {
+		t.Fatalf("refresh unbound token without proof: %v", err)
+	}
+	if resp2.TokenType != "Bearer" {
+		t.Errorf("token_type = %q, want Bearer", resp2.TokenType)
+	}
+}

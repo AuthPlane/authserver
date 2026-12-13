@@ -167,7 +167,8 @@ locking semantics. When you add a column, add it to both.
 
 The Helm chart. `Chart.yaml` carries `version` (chart) and `appVersion`
 (authserver image tag); both move on release. `values.yaml` is the
-canonical operator surface; the chart README documents every key.
+canonical operator surface (every key carries a comment); the chart README is a
+quick start and [the Helm guide](../guides/deploy/helm.md) covers production use.
 
 ## `build/`
 
@@ -197,8 +198,9 @@ Agent guidance for the whole repo lives in [`AGENTS.md`](../../AGENTS.md) at the
 
 ## `e2e/`
 
-End-to-end scenarios that spin up a real authserver binary and drive it
-through HTTP — never importing `internal/...`. The `harness.go` boots
+End-to-end scenarios that drive an in-process authserver (the harness wires
+the services, in-memory SQLite and the file key store) through real HTTP,
+never importing `internal/...`. The `harness.go` boots
 the server; `scenarios/` holds one Go test file per flow under build
 tag `e2e`. See [running-tests.md](running-tests.md).
 
@@ -224,9 +226,3 @@ Docker Compose stacks for local development:
 The React Admin UI, built with Vite. `npm ci && npm run build` produces
 `web/admin/dist/`, which is `go:embed`ed into the binary and served from
 the admin port at `/admin/ui/`.
-
-## `scripts/`
-
-Repository hygiene scripts — OSS-leak detection (`check-oss-leak.sh`),
-quickstart-block linter, Gate 0 import checker. Triggered from the
-`make` gates; don't invoke directly outside CI debugging.

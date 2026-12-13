@@ -12,7 +12,7 @@
 
 ## Prereqs
 
-- Authplane authserver running with `xaa.enabled: true` (`AUTHPLANE_XAA_ENABLED`). The jwt-bearer grant has no switch of its own: the composition root in `cmd/authserver/serve.go` wires the handler only when XAA is on. With XAA off, `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` returns `unsupported_grant_type`.
+- `xaa.enabled` is `true` by default (`AUTHPLANE_XAA_ENABLED`); the trusted-IdP registry starts empty, so no assertion validates until you register an IdP. The jwt-bearer grant has no switch of its own: the composition root in `cmd/authserver/serve.go` wires the handler only when XAA is on, so only an operator who set it to `false` gets `unsupported_grant_type`.
 - An admin API key (`admin.api_key`).
 - An upstream IdP that can sign assertions you control or can request — Okta, Entra ID, Auth0, an internal CA, or for testing the public [`idp.xaa.dev`](https://xaa.dev) playground.
 - Concept context: [glossary — JWT Bearer](../../concepts/glossary.md#glossary-jwt-bearer), [glossary — XAA](../../concepts/glossary.md#glossary-xaa), [Delegation and agent chains](../../concepts/delegation-and-agent-chains.md).
@@ -32,7 +32,7 @@ xaa:
   jwks_cache_ttl: 1h
 ```
 
-There is no env-var override for these fields — verified against [`docs/reference/env-vars.md`](../../reference/env-vars.md). Configure via YAML only.
+Each `xaa.*` key has an `AUTHPLANE_XAA_*` env var; see [env-vars.md](../../reference/env-vars.md).
 
 ### 2. Register the trusted IdP
 
@@ -52,6 +52,8 @@ curl -s -X POST http://localhost:9001/admin/idps \
 
 `jwks_uri` is auto-discovered from `{issuer}/.well-known/openid-configuration` if omitted. `audience` defaults to your `server.issuer`.
 
+The IdP must be reachable at public addresses. When `jwks_uri` is left out, Authplane runs OIDC discovery on the issuer at registration; discovery refuses loopback, RFC 1918 and other special-use addresses, and the admin call then fails with `500 internal error` (the log line names `SSRF protection`). Keys are fetched through the same filter, so a JWKS URI on a private address can be registered but its assertions will not validate. Put the IdP behind a public name, or front its JWKS with a public endpoint.
+
 ### 3. Register an Authplane client with the jwt-bearer grant
 
 ```bash
@@ -68,7 +70,7 @@ curl -s -X POST http://localhost:9001/admin/clients \
 # Save .client_id and .client_secret from response.
 ```
 
-**Important:** the `scope` field is mandatory if you want the client to obtain any scope at all. The handler computes `effectiveScope = intersect(clientScopes, assertionScopes, requestScope)` (`GrantJWTBearer` in `internal/services/jwt_bearer.go`); an empty client scope set produces `invalid_scope` at runtime no matter what the assertion or request asks for.
+**Important:** the `scope` field is mandatory if you want the client to obtain any scope at all. The client's scope intersected with the assertion's scope is the ceiling (`GrantJWTBearer` in `internal/services/jwt_bearer.go`); an empty client scope set produces `invalid_scope` at runtime no matter what the assertion or request asks for. A request `scope` must be a subset of that ceiling or the request fails with `invalid_scope`; an omitted `scope`, or one made only of whitespace, asks for the whole ceiling. A matching XAA policy never adds scopes: the set must fit inside its `scopes`, or the request fails with `403 access_denied`.
 
 ### 4. Mint the assertion at the IdP
 
@@ -136,7 +138,7 @@ Denial reasons from `internal/services/jwt_bearer.go` (logged as audit events `j
 
 | Symptom / `reason=` | Likely cause | Fix |
 |---------------------|--------------|-----|
-| `unsupported_grant_type` from `/oauth/token` | XAA disabled — `xaa.enabled` not true, so the handler is nil-gated (`handleJWTBearer` in `api/public/oauth/handlers.go`) | Set `xaa.enabled: true` in YAML, restart. |
+| `unsupported_grant_type` from `/oauth/token` | XAA disabled — `xaa.enabled` not true, so the handler is nil-gated (`handleJWTBearer` in `api/public/oauth/handlers.go`) | Set `xaa.enabled: true` (or `AUTHPLANE_XAA_ENABLED=true`), restart. |
 | `invalid_client` | Bad `client_id`/`client_secret`, or `token_endpoint_auth_method` mismatch | Verify the registered method matches how you authenticate (`client_secret_post` vs `client_secret_basic`). |
 | `unauthorized_client` | Client is registered but `grant_types` does not include `urn:ietf:params:oauth:grant-type:jwt-bearer` | Patch the client to add the grant. |
 | `invalid_assertion` / `untrusted_issuer` | Assertion `iss` does not match any registered IdP, or header missing | Confirm the IdP `issuer` registered in step 2 exactly equals the assertion's `iss` (including trailing slash). |
@@ -152,7 +154,7 @@ Denial reasons from `internal/services/jwt_bearer.go` (logged as audit events `j
 ## See also
 
 - [Enterprise-Managed Authorization (XAA)](enterprise-managed-auth-xaa.md) — adds the policy engine, subject mapping, and audit chain on top of this grant.
-- [Test XAA end-to-end with Okta playground](xaa-with-okta.md) — reproducible runnable example using `xaa.dev`.
+- [Cross App Access with Okta](xaa-with-okta.md) — redeeming real Okta-issued ID-JAGs, tested end to end.
 - [Token Exchange grant](../upstream-providers/token-exchange-grant.md) — for narrowing or delegating an existing Authplane token.
 - [Reference → Flow 13 — JWT Bearer / XAA](../../reference/flows.md)
 - [Concepts → Delegation and agent chains](../../concepts/delegation-and-agent-chains.md) — what `act` means and why it matters.

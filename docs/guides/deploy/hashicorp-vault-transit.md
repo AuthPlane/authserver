@@ -158,7 +158,7 @@ vault write -f transit/keys/authserver-data type=aes256-gcm96
 
 authserver sends an encryption context with every value (for example `signing-key:<kid>`) so that a ciphertext belongs to one row. Vault enforces a context only on a key created with `derived=true`; on the key above it is accepted and ignored, so a ciphertext copied from one row to another of the same kind still decrypts. `aes_master` binds the context in every case.
 
-`vault_transit_encrypt` currently starts only with token authentication: an `auth_method: approle` configuration passes validation, but the server then fails to start with `vault token or approle config is required`.
+`vault_transit_encrypt` supports `auth_method: token` (the variable named by `token_env`) and `auth_method: approle` (the variables named by `approle.role_id_env` and `approle.secret_id_env`). AppRole needs authserver 0.2.5 or later; earlier versions ignored it and failed to start with `vault token or approle config is required`.
 
 Reuse the same policy pattern (`encrypt/authserver-data`, `decrypt/authserver-data`). YAML (verified against [`configuration.md#config-data-encryption`](../../reference/configuration.md#config-data-encryption)):
 
@@ -205,7 +205,7 @@ journalctl -u authserver -n 50 | grep -iE 'vault|approle'
 | `connection refused` at boot | `signing.vault_transit.address` wrong or Vault unreachable from the AS network | Curl `$VAULT_ADDR/v1/sys/health` from the AS host; check NetworkPolicy / security groups. |
 | `Vault is sealed` after Vault restart | Production Vault is sealed by default after restart | Unseal Vault; AppRole renewal will resume automatically. |
 | Background `WARN vault token renewal failed` log | AppRole lease expired faster than renewal interval, or Vault is unreachable | Bump `token_ttl` on the role; alert on this log line — once the in-flight token expires, signing fails. |
-| Boot fails with `vault transit encrypt client: vault token or approle config is required` | `data_encryption.vault_transit_encrypt` with `auth_method: approle` (not supported yet), or `token_env` names an unset variable | Use `auth_method: token` and export the variable `token_env` names in the pod / unit. |
+| Boot fails with `vault transit encrypt client: vault token or approle config is required` | `token_env` (token) or `approle.role_id_env` / `approle.secret_id_env` (approle) names an unset variable, or the server is older than 0.2.5 with `auth_method: approle` | Export the variable(s) the config names in the pod / unit (Helm: `vault.dataEncryption.existingSecret`), or upgrade to 0.2.5. |
 
 ## Runbook
 

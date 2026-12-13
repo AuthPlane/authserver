@@ -14,9 +14,9 @@ type DCRMode struct {
 // fail closed if Get returns an error (RegisterClient/VerifyCIMD reject the
 // request rather than fall back to a permissive default). Set applies a
 // runtime mode change (admin endpoint): callers pass the mode to apply, and
-// whether any other DCRMode field is honored is implementation-defined — the
-// static default updates only Mode and preserves the approved-redirects list
-// seeded at startup.
+// whether any other DCRMode field is honored is implementation-defined — both
+// implementations (static, and storage.PersistedDCRModeProvider) update only
+// Mode and keep the configured approved-redirects list.
 type DCRModeProvider interface {
 	Get(ctx context.Context) (DCRMode, error)
 	Set(ctx context.Context, mode DCRMode) error

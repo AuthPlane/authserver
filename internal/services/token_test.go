@@ -3100,3 +3100,103 @@ func TestRefresh_RefreshGrantNotRegistered_UnauthorizedClient_DoesNotConsume(t *
 		t.Error("rotation issued no refresh token")
 	}
 }
+
+// --- Audit trail of admin changes (0.2.5 audit) ---
+
+func auditCount(t *testing.T, store output.AuditStore, action audit.Action) int {
+	t.Helper()
+	events, err := store.Query(context.Background(), output.AuditFilter{Action: string(action), Limit: 100})
+	if err != nil {
+		t.Fatalf("query audit %s: %v", action, err)
+	}
+	return len(events)
+}
+
+// Reactivating a client and re-enabling a user undo a security action
+// (suspend, disable) and used to leave no audit row, while the actions
+// they undo did.
+func TestAdmin_ReactivateAndEnable_AreAudited(t *testing.T) {
+	base := newAdminTestSetup(t)
+	ctx := context.Background()
+	store := base.stores.Stores.Audit
+	obs := observability.NewNoop()
+	setup := &adminTestSetup{
+		adminSvc: services.NewAdminService(
+			base.stores.Stores.Client, base.stores.Stores.User, base.stores.Stores.Token, store,
+			obs, services.NewAuditService(store, obs),
+		),
+		stores: base.stores,
+	}
+
+	c := setup.createTestClient(t)
+	if err := setup.adminSvc.SuspendClient(ctx, c.ID); err != nil {
+		t.Fatalf("suspend: %v", err)
+	}
+	if err := setup.adminSvc.ReactivateClient(ctx, c.ID); err != nil {
+		t.Fatalf("reactivate: %v", err)
+	}
+	if n := auditCount(t, store, audit.ActionClientReactivated); n != 1 {
+		t.Errorf("client.reactivated rows = %d, want 1", n)
+	}
+
+	u, err := setup.adminSvc.CreateUser(ctx, input.CreateUserRequest{Email: "audit-toggle@example.com", Password: "pass", Role: user.RoleUser})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := setup.adminSvc.DisableUser(ctx, u.ID); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if err := setup.adminSvc.EnableUser(ctx, u.ID); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if n := auditCount(t, store, audit.ActionUserEnabled); n != 1 {
+		t.Errorf("user.enabled rows = %d, want 1", n)
+	}
+}
+
+// Trusted IdPs, XAA policies and subject mappings decide who can mint tokens
+// through the jwt-bearer grant. Every admin change to them must leave an
+// audit row; none did.
+func TestXAAAdminChanges_AreAudited(t *testing.T) {
+	setup := newJWTBearerWithPolicySetup(t, "auto_map")
+	ctx := context.Background()
+	store := setup.h.Stores.Audit
+	obs := observability.NewNoop()
+	auditSvc := services.NewAuditService(store, obs)
+
+	idpEntity, err := setup.h.Stores.IDP.GetByIssuer(ctx, idpIssuer)
+	if err != nil {
+		t.Fatalf("get idp: %v", err)
+	}
+
+	policySvc := services.NewXAAPolicyService(setup.h.Stores.XAAPolicy, setup.h.Stores.IDP, obs, auditSvc)
+	p, err := policySvc.CreatePolicy(ctx, input.CreatePolicyRequest{Name: "audit-policy", IDPID: idpEntity.ID})
+	if err != nil {
+		t.Fatalf("create policy: %v", err)
+	}
+	disabled := false
+	if _, err := policySvc.UpdatePolicy(ctx, p.ID, input.UpdatePolicyRequest{Enabled: &disabled}); err != nil {
+		t.Fatalf("update policy: %v", err)
+	}
+	if err := policySvc.DeletePolicy(ctx, p.ID); err != nil {
+		t.Fatalf("delete policy: %v", err)
+	}
+
+	mappingSvc := services.NewSubjectMappingService(setup.h.Stores.SubjectMapping, setup.h.Stores.IDP, setup.h.Stores.User, obs).WithAudit(auditSvc)
+	m, err := mappingSvc.CreateMapping(ctx, input.CreateMappingRequest{IDPID: idpEntity.ID, IDPSubject: "audit@acme.com"})
+	if err != nil {
+		t.Fatalf("create mapping: %v", err)
+	}
+	if err := mappingSvc.DeleteMapping(ctx, m.ID); err != nil {
+		t.Fatalf("delete mapping: %v", err)
+	}
+
+	for _, a := range []audit.Action{
+		audit.ActionXAAPolicyCreated, audit.ActionXAAPolicyUpdated, audit.ActionXAAPolicyDeleted,
+		audit.ActionXAAMappingCreated, audit.ActionXAAMappingDeleted,
+	} {
+		if n := auditCount(t, store, a); n != 1 {
+			t.Errorf("%s rows = %d, want 1", a, n)
+		}
+	}
+}

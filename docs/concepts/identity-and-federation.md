@@ -11,7 +11,7 @@ are three supported sources of that identity, and you pick by configuration
 | Stack | Authplane mode | What "login" means for the user |
 |-------|----------------|---------------------------------|
 | You're the only IdP | direct user auth | Email/password handled by authserver. |
-| Existing OIDC IdP (Okta/Entra/Google Workspace) | federation | authserver redirects to your IdP for login, consumes the OIDC ID token, then issues authserver tokens. |
+| Existing OIDC IdP (Okta/Entra/Google Workspace) | federation | authserver redirects to your IdP for login, consumes the OIDC ID token (or, for a plain OAuth 2.0 provider, the userinfo response), then issues authserver tokens. |
 | Trusted upstream AS that issues identity assertions | [XAA](glossary.md#glossary-xaa) (RFC 7523) | Upstream AS signs a JWT asserting the user's identity; your client exchanges that assertion at `/oauth/token` via [JWT Bearer](glossary.md#glossary-jwt-bearer). |
 
 You can mix the first two — a deployment can have local users *and* a
@@ -53,10 +53,20 @@ authserver's local user ID, **not** the upstream IdP's `sub`. authserver
 records the upstream `sub` separately so subsequent logins find the same
 user.
 
+**Plain OAuth 2.0 providers (0.2.5).** Set `oidc.protocol: oauth2` for a provider
+without discovery or ID tokens (for example Facebook or GitHub): authserver sends the
+user to `oidc.authorization_endpoint` with PKCE S256, exchanges the code at
+`oidc.token_endpoint` and reads the user from the JSON
+`oidc.userinfo_endpoint`. See [plain OAuth 2.0 sign-in](../guides/federation/oauth2.md).
+Only one upstream is supported: the server records it on first start and
+refuses to start if `oidc:` names a different one while federated users exist.
+Run `authserver oidc rebind --confirm` when it is the same provider under a new
+address.
+
 This is sometimes called "AS-of-ASes" — authserver is the AS that MCP
 servers trust; the upstream IdP is the AS that authserver trusts.
 
-## XAA — eXternal Authorization Assertion
+## XAA: Cross App Access (ID-JAG)
 
 When an upstream system already issues short-lived signed identity tokens
 (your enterprise SSO, a partner organization's AS, or another Authplane
@@ -73,9 +83,9 @@ client_secret=...
 ```
 
 authserver verifies the assertion's signature against the upstream's JWKS
-(configured per upstream issuer), checks `iss`/`aud`/`exp`, looks up or
-provisions the local user, and mints an authserver access token tied to
-that user.
+(configured per upstream issuer), checks `iss`/`aud`/`exp`, looks up the
+subject mapping (or, in `auto_map` mode, uses the synthetic `<iss>:<sub>`
+identity), and mints an authserver access token for it.
 
 XAA is the right tool when:
 
@@ -106,7 +116,9 @@ the same:
 }
 ```
 
-The `sub` is always authserver's local user ID. Downstream resource
+The `sub` is authserver's local user ID for direct and federated logins; for
+jwt-bearer it is the mapped `local_user_id`, or `<issuer>:<subject>` when none
+is mapped (`auto_map`). Downstream resource
 servers don't see (or care about) which upstream IdP authenticated the
 user — they only see the AS-signed token. This is what lets you change
 identity backends without breaking any MCP server.

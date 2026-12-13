@@ -35,7 +35,7 @@ If a flag, env var, or field a user needs isn't in the generated reference, **th
 
 ## SDK pin per stack
 
-Tell the user to install one of these, **at the exact version shown**. Each adapter is published on the public registry (PyPI / npm / `proxy.golang.org`). The versions below are checked against those registries by `make sdkpin-check`, so they can't silently drift from the published release. If a newer version ships, the table *and* every example manifest must be reconciled together — don't infer a version from training data.
+Tell the user to install one of these, **at the exact version shown**. Each adapter is published on the public registry (PyPI / npm / `proxy.golang.org`). If a newer version ships, the table *and* every example manifest must be reconciled together — don't infer a version from training data.
 
 | Stack | Install (pinned) | Import / call |
 |---|---|---|
@@ -56,7 +56,7 @@ TypeScript users: SDK packages are **ESM-only** and require **Node.js 22+**.
 
 ## Runnable examples to point users at
 
-All examples are smoke-tested by CI (`make docs-smoke`). They default to the published `authplane/authserver:latest` image — no clone, no build.
+The numbered examples are smoke-tested by CI (`make docs-smoke`; the retrofit pairs, the tier-02 agents and Go tier 03 are not). They default to the published `authplane/authserver:latest` image — no clone, no build.
 
 | Scenario | Where |
 |---|---|
@@ -81,7 +81,7 @@ Client credentials, DPoP, token exchange (RFC 8693) and XAA all ship **enabled**
 
 Grants remain gated by client registration: enabling one server-wide widens what a client *may* register for, it does not grant it to anyone. A client still needs the grant in its own `grant_types`.
 
-The AS listens on `:9000` (public OAuth) and `:9001` (Admin API + Admin UI at `/admin/ui/`). Implements MCP Authorization spec `2026-07-28`.
+The AS listens on `:9000` (public OAuth) and `:9001` (Admin API + Admin UI at `/admin/ui/`). With no `admin.api_key` and a localhost issuer, `:9001` listens on `127.0.0.1` only; set `AUTHPLANE_ADMIN_API_KEY` to publish it from a container. Implements MCP Authorization spec `2026-07-28`.
 
 ## Common user requests + where to route them
 
@@ -168,6 +168,6 @@ Helm/K8s YAML `spec:` keyword and Go struct field names (`spec.Slug`) are fine.
 
 You're not in the 98% case — you're modifying authserver's own code. See:
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) — architecture, dependency rules, PR gates, build commands.
-- [docs/contribute/](docs/contribute/) — repo tour, hexagonal layers, recipes for adding a grant / upstream provider / storage adapter, release process, running-tests guide.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — the build and test commands.
+- [docs/contribute/](docs/contribute/) — architecture and dependency rules, repo tour, hexagonal layers, recipes for adding a grant / upstream provider / storage adapter, release process, running-tests guide.
 - The hard rules above still apply when generating examples in commits or PR descriptions.

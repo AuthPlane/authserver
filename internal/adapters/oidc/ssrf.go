@@ -14,6 +14,6 @@ func IsPrivateIP(ip net.IP) bool {
 }
 
 // newSSRFSafeTransport delegates to the shared ssrf package.
-func newSSRFSafeTransport() *http.Transport {
-	return ssrf.NewSafeTransport()
+func newSSRFSafeTransport(opts ...ssrf.Option) *http.Transport {
+	return ssrf.NewSafeTransport(opts...)
 }

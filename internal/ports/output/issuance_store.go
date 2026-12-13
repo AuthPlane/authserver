@@ -66,6 +66,15 @@ type IssuanceStore interface {
 	// revocable by the AS.
 	RevokeFamily(ctx context.Context, userID, clientID, resourceID string) (int, error)
 
+	// RevokeBySubject marks as revoked every live Mint issuance whose
+	// subject is the user, and every token exchanged from one (parent_jti,
+	// transitively), and returns the count of rows updated. Used when all
+	// of a user's tokens go at once -- force-logout and user deletion --
+	// so that tokens with no refresh family, such as exchanged ones, go
+	// too: introspection reads revoked_at from the store, not from a
+	// server's cache. Filtered to backend_kind = 'mint'.
+	RevokeBySubject(ctx context.Context, userID string) (int, error)
+
 	// ListForUser returns issuances for the user issued at or after
 	// since, newest first. Powers the user-facing "what tokens have I
 	// authorized" view. Backed by the (subject_user_id, issued_at DESC)

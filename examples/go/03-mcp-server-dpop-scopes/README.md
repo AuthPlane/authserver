@@ -41,7 +41,7 @@ plumbing.
 | **Time to run** | ~1 minute first run (AS image pull + `go build`); seconds warm. The `make docker-run` variant adds a ~90s image build. |
 | **Prereqs** | Docker 24+, `docker compose`, `go 1.26+`, `curl`, `jq` |
 | **SDK** | `github.com/authplane/go-sdk/{mcp,core}` v0.5.0 (Go module proxy) |
-| **MCP framework** | `github.com/modelcontextprotocol/go-sdk v1.8.0` |
+| **MCP framework** | `github.com/modelcontextprotocol/go-sdk v1.9.1` |
 | **DPoP algorithm** | ES256 (ECDSA P-256). RS256 is also supported via `authplane.NewDPoPKeyMaterial(jose.RS256)`. |
 | **Pairs with** | [Tier 02 — Basic agent (Go)](../02-agent-basic/) — same client-credentials flow, but Bearer-only. This tier upgrades it to DPoP. |
 
@@ -89,7 +89,7 @@ describe what's happening so you can reproduce the flow by hand.
      | jq '.dpop_signing_alg_values_supported'
    ```
 
-   Expect `["ES256", "RS256"]` (or whichever set the AS is configured with).
+   Expect `["ES256", "RS256", "PS256"]` (or whichever set the AS is configured with).
    The Protected Resource Metadata at
    `/.well-known/oauth-protected-resource/mcp` also advertises the same set.
 
@@ -118,7 +118,7 @@ describe what's happening so you can reproduce the flow by hand.
    ([`docs/reference/cli.md#cli-admin-resource-create`](../../../docs/reference/cli.md#cli-admin-resource-create)):
 
    ```bash
-   docker compose exec authserver /authserver admin resource create \
+   docker exec authplane-tier03-as /authserver admin resource create --config /config.yaml \
      --slug demo-mcp-tier03 \
      --uri http://localhost:8080/mcp \
      --backend-kind mint \
@@ -191,8 +191,10 @@ describe what's happening so you can reproduce the flow by hand.
    ```
 
    Sender-constraint is demonstrable at the AS, not at this resource server:
-   omit the `DPoP:` header from the `/oauth/token` call in step 4 and the AS
-   refuses to mint a token at all. The MCP server never checks the binding —
+   send the `/oauth/token` call in step 4 without the `DPoP:` header and the AS
+   issues an unbound bearer token, which the MCP server accepts exactly like
+   the DPoP-bound one: this example does not enforce sender-constraint at the
+   resource server. The MCP server never checks the binding —
    a plain `Authorization: Bearer <token>` would pass its JWT validation,
    while the compliant `Authorization: DPoP <token>` request is the one that
    401s.
@@ -245,10 +247,10 @@ repo root to see the count.
 ## What's happening
 
 **On the AS:** with `AUTHPLANE_DPOP_ENABLED=true`
-([`docs/reference/env-vars.md`](../../../docs/reference/env-vars.md) line 45),
-the token endpoint requires a valid `DPoP` proof header on every
-`/oauth/token` request and binds the issued token to the proof's key via
-`cnf.jkt`. If the AS demands a nonce (`AUTHPLANE_DPOP_REQUIRE_NONCE`), it
+([`docs/reference/env-vars.md`](../../../docs/reference/env-vars.md)),
+the token endpoint accepts a `DPoP` proof header on `/oauth/token` and, when
+one is sent, binds the issued token to the proof's key via `cnf.jkt` (a
+request without a proof still gets a plain bearer token). If the AS demands a nonce (`AUTHPLANE_DPOP_REQUIRE_NONCE`), it
 replies with `WWW-Authenticate: DPoP error="use_dpop_nonce"` and a
 `DPoP-Nonce:` header; the SDK auto-retries with the supplied nonce
 attached to the next proof. The example does not turn on
@@ -289,7 +291,7 @@ token fails on the per-tool boundary with a clear
 > could not be checked against the request.
 >
 > Verified against `go-sdk/mcp` v0.5.0 and `modelcontextprotocol/go-sdk`
-> v1.8.0; the MCP Go SDK has carried the same scheme check since v1.4.1, so
+> v1.9.1; the MCP Go SDK has carried the same scheme check since v1.4.1, so
 > this is not fixable by a version bump. Resource-side DPoP needs adapter support: the
 > route has to bypass `AuthMiddleware` and call
 > `adapter.Resource().VerifyToken(ctx, token, resource.WithDPoP(dpopCtx))`

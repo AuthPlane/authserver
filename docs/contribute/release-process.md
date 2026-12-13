@@ -33,8 +33,10 @@ After 1.0, only major bumps may break wire compat.
 
 ## 2. Update `CHANGELOG.md`
 
-Move entries out of `## [Unreleased]` into a new `## [vX.Y.Z] — YYYY-MM-DD`
-section. The format follows [Keep a Changelog](https://keepachangelog.com/);
+Move entries out of `## [Unreleased]` into a new `## [X.Y.Z] — YYYY-MM-DD`
+section (no `v` in the brackets: the release workflow extracts the GitHub
+release body from the section whose heading is `[X.Y.Z]`, and fails when
+it is missing). The format follows [Keep a Changelog](https://keepachangelog.com/);
 keep entries operator-facing — wire changes, config additions,
 behavioural shifts — not internal refactors.
 
@@ -42,10 +44,11 @@ Categories used: `Added`, `Changed`, `Fixed`, `Deprecated`, `Removed`,
 `Security`. The existing entries under
 [`CHANGELOG.md`](../../CHANGELOG.md) are the style reference.
 
-goreleaser also generates a release-notes block from commit messages
-(see the `changelog` section of
-[`.goreleaser.yml`](../../.goreleaser.yml)); the hand-written changelog
-is the authoritative one — the auto-generated one is supplemental.
+goreleaser does not generate release notes (`changelog.disable: true` in
+[`.goreleaser.yml`](../../.goreleaser.yml)). The release workflow copies
+the `[X.Y.Z]` section of `CHANGELOG.md` into the GitHub Release body and
+appends a compare link, so the hand-written section is the only release
+note.
 
 ## 3. Bump the Helm chart
 
@@ -56,7 +59,17 @@ In [`charts/authplane/Chart.yaml`](../../charts/authplane/Chart.yaml):
   hardcodes the same tag for ArtifactHub's scanner (Helm can't template it
   from `appVersion`) — bump both in lockstep, or the chart page drifts.
 - `version` — the chart's own version (`X.Y.Z`). Bump patch for image-only
-  changes; bump minor when chart values / templates change.
+  changes and for added optional values or template fixes that need no
+  action on upgrade; bump minor when an upgrade needs action (a value is
+  renamed or removed, or an object moves).
+
+- The literal chart pin `--version X.Y.Z` in
+  [`docs/guides/deploy/helm.md`](../guides/deploy/helm.md) and
+  [`charts/authplane/README.md`](../../charts/authplane/README.md), and the
+  supported-tags line in `.oss-publish/dockerhub-overview.md`. Nothing checks
+  these, and a stale pin installs an older chart.
+- Replace the `artifacthub.io/changes` list in `Chart.yaml` with the changes
+  of this chart version only.
 
 The two version numbers move independently. A chart-only change (new
 values key, template fix) ships as a chart-version bump without an
@@ -68,7 +81,6 @@ authserver release.
 make ci-local
 make test-integration
 make test-integration-postgres
-make test-integration-vault
 make test-e2e
 make docs-check
 ```
@@ -127,7 +139,12 @@ The release workflow consumes the tag and runs goreleaser. Per
   pushes them to `authplane/authserver:<version>-{amd64,arm64}`.
 - Stitches the manifest at `authplane/authserver:<version>`
   (and `:latest` on stable tags).
-- Drafts the GitHub Release with the generated changelog + checksum file.
+- Creates the GitHub Release (not a draft; `prerelease: auto`) with the archives, SBOMs, `checksums.txt` and its cosign signature; the release workflow then sets the body from the CHANGELOG section.
+
+After goreleaser, the workflow's chart job packages `charts/authplane` and
+pushes it to `oci://ghcr.io/authplane/charts/authplane` at the `Chart.yaml`
+version. It skips a version that is already published, so an unbumped chart
+version publishes nothing.
 
 ## 7. Post-release: bump SDK pins
 
@@ -146,12 +163,12 @@ versions. After a release that changes the wire shape:
 
 ```bash
 # Helm chart pulls the right image:
-helm show values charts/authplane | grep -E '^\s*tag:'
+helm show chart charts/authplane | grep -E '^appVersion:'   # must print the tag you are releasing
 docker pull authplane/authserver:X.Y.Z
 docker run --rm authplane/authserver:X.Y.Z version
 
 # Binary tarball boots:
-curl -sL https://github.com/authplane/authserver/releases/download/vX.Y.Z/authserver_X.Y.Z_linux_amd64.tar.gz | tar -xz
+curl -sL https://github.com/AuthPlane/authserver/releases/download/vX.Y.Z/authserver_X.Y.Z_linux_amd64.tar.gz | tar -xz
 ./authserver version
 ```
 
@@ -164,7 +181,7 @@ For a critical fix off an already-released tag:
 
 1. Branch from the release tag: `git checkout -b hotfix/<issue> vX.Y.Z`.
 2. Cherry-pick or write the fix; add a `Fixed` entry under a new
-   `## [vX.Y.(Z+1)] — YYYY-MM-DD` heading in `CHANGELOG.md`.
+   `## [X.Y.(Z+1)] — YYYY-MM-DD` heading in `CHANGELOG.md`.
 3. Bump `charts/authplane/Chart.yaml` (both `appVersion` and `version`
    patch).
 4. Run the gate.

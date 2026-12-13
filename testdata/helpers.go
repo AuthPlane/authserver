@@ -283,6 +283,10 @@ func (b BrokenIssuanceStore) Revoke(context.Context, string) error { return b.Er
 func (b BrokenIssuanceStore) RevokeFamily(context.Context, string, string, string) (int, error) {
 	return 0, b.Err
 }
+
+func (b BrokenIssuanceStore) RevokeBySubject(context.Context, string) (int, error) {
+	return 0, b.Err
+}
 func (b BrokenIssuanceStore) ListForUser(context.Context, string, time.Time) ([]*resource.Issuance, error) {
 	return nil, b.Err
 }

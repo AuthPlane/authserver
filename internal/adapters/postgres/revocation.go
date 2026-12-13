@@ -55,14 +55,96 @@ func (s *RevocationStore) RevokeByFamily(ctx context.Context, familyID string) e
 	defer span.End()
 	start := time.Now()
 
-	_, err := dbOrTx(ctx, s.pool).Exec(ctx,
-		`INSERT INTO revoked_jtis (jti, expires_at)
-		 SELECT jti, expires_at FROM access_token_jtis WHERE family_id = $1
-		 ON CONFLICT (jti) DO NOTHING`,
-		familyID,
-	)
+	// One transaction: an error always means the denylist rows are not
+	// written, never that only the issuance bookkeeping failed.
+	err := (&TransactionManager{pool: s.pool}).WithTransaction(ctx, func(ctx context.Context) error {
+		if _, txErr := dbOrTx(ctx, s.pool).Exec(ctx,
+			`INSERT INTO revoked_jtis (jti, expires_at)
+			 SELECT jti, expires_at FROM access_token_jtis WHERE family_id = $1
+			 ON CONFLICT (jti) DO NOTHING`,
+			familyID,
+		); txErr != nil {
+			return txErr
+		}
+		// The issuance rows of those tokens carry the revocation too, so
+		// the admin Issuances view does not show them active until expiry.
+		_, txErr := dbOrTx(ctx, s.pool).Exec(ctx,
+			`UPDATE issuances SET revoked_at = NOW()
+			  WHERE revoked_at IS NULL
+			    AND jti IN (SELECT jti FROM access_token_jtis WHERE family_id = $1)`,
+			familyID,
+		)
+		return txErr
+	})
 
 	s.metrics.DBOperationDuration.Record(ctx, time.Since(start).Seconds(), dbAttrs("revoke_by_family"))
+
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return err
+	}
+	return nil
+}
+
+// RevokeByUser blacklists every tracked JTI of every family of the user,
+// whatever the family's status, in one statement.
+func (s *RevocationStore) RevokeByUser(ctx context.Context, userID string) error {
+	ctx, span := s.tracer.Start(ctx, "Postgres.RevokeByUser")
+	defer span.End()
+	start := time.Now()
+
+	_, err := dbOrTx(ctx, s.pool).Exec(ctx,
+		`INSERT INTO revoked_jtis (jti, expires_at)
+		 SELECT j.jti, j.expires_at
+		   FROM access_token_jtis j
+		   JOIN token_families f ON f.id = j.family_id
+		  WHERE f.user_id = $1
+		 ON CONFLICT (jti) DO NOTHING`,
+		userID,
+	)
+
+	s.metrics.DBOperationDuration.Record(ctx, time.Since(start).Seconds(), dbAttrs("revoke_by_user"))
+
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return err
+	}
+	return nil
+}
+
+// RevokeByClient blacklists the access tokens of every family of a client
+// and marks their issuance rows, in one transaction.
+func (s *RevocationStore) RevokeByClient(ctx context.Context, clientID string) error {
+	ctx, span := s.tracer.Start(ctx, "Postgres.RevokeByClient")
+	defer span.End()
+	start := time.Now()
+
+	err := (&TransactionManager{pool: s.pool}).WithTransaction(ctx, func(ctx context.Context) error {
+		if _, txErr := dbOrTx(ctx, s.pool).Exec(ctx,
+			`INSERT INTO revoked_jtis (jti, expires_at)
+			 SELECT j.jti, j.expires_at
+			   FROM access_token_jtis j
+			   JOIN token_families f ON f.id = j.family_id
+			  WHERE f.client_id = $1
+			 ON CONFLICT (jti) DO NOTHING`,
+			clientID,
+		); txErr != nil {
+			return txErr
+		}
+		_, txErr := dbOrTx(ctx, s.pool).Exec(ctx,
+			`UPDATE issuances SET revoked_at = NOW()
+			  WHERE revoked_at IS NULL
+			    AND jti IN (SELECT j.jti FROM access_token_jtis j
+			                  JOIN token_families f ON f.id = j.family_id
+			                 WHERE f.client_id = $1)`,
+			clientID,
+		)
+		return txErr
+	})
+
+	s.metrics.DBOperationDuration.Record(ctx, time.Since(start).Seconds(), dbAttrs("revoke_by_client"))
 
 	if err != nil {
 		span.RecordError(err)
@@ -87,11 +169,21 @@ func (s *RevocationStore) RevokeJTI(ctx context.Context, jti string, expiresAt t
 		return err
 	}
 
-	_, err := dbOrTx(ctx, s.pool).Exec(ctx,
-		`INSERT INTO revoked_jtis (jti, expires_at) VALUES ($1, $2)
-		 ON CONFLICT (jti) DO UPDATE SET expires_at = GREATEST(revoked_jtis.expires_at, EXCLUDED.expires_at)`,
-		jti, expiresAt.UTC(),
-	)
+	// One transaction, as in RevokeByFamily.
+	err := (&TransactionManager{pool: s.pool}).WithTransaction(ctx, func(ctx context.Context) error {
+		if _, txErr := dbOrTx(ctx, s.pool).Exec(ctx,
+			`INSERT INTO revoked_jtis (jti, expires_at) VALUES ($1, $2)
+			 ON CONFLICT (jti) DO UPDATE SET expires_at = GREATEST(revoked_jtis.expires_at, EXCLUDED.expires_at)`,
+			jti, expiresAt.UTC(),
+		); txErr != nil {
+			return txErr
+		}
+		_, txErr := dbOrTx(ctx, s.pool).Exec(ctx,
+			`UPDATE issuances SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL`,
+			jti,
+		)
+		return txErr
+	})
 
 	s.metrics.DBOperationDuration.Record(ctx, time.Since(start).Seconds(), dbAttrs("revoke_jti"))
 

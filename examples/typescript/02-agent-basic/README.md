@@ -108,7 +108,7 @@ describe what's happening so you can reproduce the flow by hand.
 
    ```bash
    docker exec authplane-tier01-as \
-     /authserver admin resource create \
+     /authserver admin resource create --config /config.yaml \
        --slug demo-mcp \
        --uri http://localhost:8080/mcp \
        --backend-kind mint \

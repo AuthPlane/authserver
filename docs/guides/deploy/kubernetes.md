@@ -31,9 +31,9 @@ Three ways to run authserver on Kubernetes. None are mutually exclusive — many
 
 ## Cross-cutting concerns (all paths)
 
-- **Admin port stays internal.** The admin surface (`:9001`) hosts the Admin API + UI + `/metrics`. Never expose it via the public Ingress. Use a separate `adminIngress` with an IP allowlist (Helm) or `ClusterIP` + `kubectl port-forward` (raw).
-- **Signing keys across replicas.** A single PVC with `ReadWriteOnce` only works when all replicas land on one node. For real multi-node, use [`signing.key_store: postgres_key`](../../reference/configuration.md#config-signing) or [`vault_transit`](hashicorp-vault-transit.md).
-- **Graceful shutdown.** Set `terminationGracePeriodSeconds` ≥ [`server.shutdown_wait`](../../reference/configuration.md#config-server) + LB drain time. See [systemd → SIGTERM](systemd.md#graceful-shutdown).
+- **Admin port stays internal.** The admin surface (`:9001`) hosts the Admin API + UI + `/metrics`. Never expose it via the public Ingress. Both the Helm chart and the raw manifests put it on its own `ClusterIP` Service, `authplane-admin`; reach it with a separate `adminIngress` with an IP allowlist (Helm) or `kubectl port-forward svc/authplane-admin 9001:9001`.
+- **Signing keys across replicas.** The default `keyfile` store is single-instance, whatever the volume: each pod keeps its own key. For more than one replica, use [`signing.key_store: postgres_key`](../../reference/configuration.md#config-signing) or [`vault_transit`](hashicorp-vault-transit.md).
+- **Graceful shutdown.** Set `terminationGracePeriodSeconds` (Helm: the `terminationGracePeriodSeconds` value) ≥ [`server.shutdown_wait`](../../reference/configuration.md#config-server) + LB drain time. See [systemd → SIGTERM](systemd.md#graceful-shutdown).
 - **Rate limiting behind the Ingress.** [`rate_limit`](../../reference/configuration.md#config-rate-limit) is on by default and keys on the TCP peer address only; it ignores `X-Forwarded-For` on purpose. Behind an Ingress controller every request arrives from the controller's pod address, so all clients share one bucket. Either enforce the per-client limit at the Ingress (where the real address is known) and set `rate_limit.enabled: false`, or accept that the limit is per-controller-replica, not per client.
 - **Purge as a CronJob.** `authserver purge` is **not** automatic. Deploy the CronJob in [Backup & purge → Kubernetes CronJob](backup-and-purge.md#kubernetes-cronjob).
 
@@ -50,7 +50,7 @@ curl -fsS http://localhost:9000/health | jq .
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| Two replicas, signing keys diverge | `keyfile` store with `ReadWriteOnce` PVC; pods on different nodes | Switch to `postgres_key` or `vault_transit`. |
+| Two replicas, signing keys diverge | `keyfile` store, which is single-instance | Switch to `postgres_key` or `vault_transit`. |
 | Admin endpoints reachable from internet | Admin path mounted on the public Ingress | Move to a separate hostname + IP-allowlist; or keep `ClusterIP` only. |
 | In-flight requests aborted on rolling update | `terminationGracePeriodSeconds` < `shutdown_wait` | Raise grace period; default is 30 s. |
 | Browser-based MCP clients fail CORS preflight against the public Ingress | [`server.allowed_origins`](../../reference/configuration.md#config-server) empty (boot logs `WARN`) | Set [`AUTHPLANE_SERVER_ALLOWED_ORIGINS`](../../reference/env-vars.md) on the Deployment / values. |

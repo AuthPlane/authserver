@@ -12,9 +12,10 @@ import (
 var _ output.DCRModeProvider = (*DCRModeProvider)(nil)
 
 // DCRModeProvider returns the same configured DCR mode for every call,
-// regardless of ctx. It is the process-global default used by
-// cmd/authserver/serve.go. The mode is mutable at runtime via Set (the admin
-// DCR settings endpoint), so access is guarded by a mutex: a single provider
+// regardless of ctx. cmd/authserver/serve.go uses it when the admin API is
+// disabled (with it enabled, storage.PersistedDCRModeProvider), and the e2e
+// harness always. The mode is mutable at runtime via Set, so access is
+// guarded by a mutex: a single provider
 // instance is shared across DCRService and CIMDService and read concurrently
 // by registration requests while the admin handler may be writing.
 type DCRModeProvider struct {

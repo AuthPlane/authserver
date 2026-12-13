@@ -26,7 +26,7 @@ That's the published, signed release image — the path 99% of users want. Use i
 Only needed if you're contributing to authserver itself or testing an unreleased change:
 
 ```bash
-git clone https://github.com/authplane/authserver.git
+git clone https://github.com/AuthPlane/authserver.git
 cd authserver
 docker build -t authserver:local -f build/Dockerfile .
 ```
@@ -197,7 +197,7 @@ The default config is for local development. Before deploying to production:
 1. **Set the issuer URL** to your public HTTPS URL (`server.issuer: https://auth.example.com`)
 2. **Set a session secret** (`session.secret` or `AUTHPLANE_SESSION_SECRET` env var)
 3. **Set an admin API key** (`admin.api_key` or `AUTHPLANE_ADMIN_API_KEY` env var)
-4. **Enable secure cookies** (`session.secure: true` — enforced automatically for non-localhost issuers)
+4. **Enable secure cookies** (`session.secure: true`, or `AUTHPLANE_SESSION_SECURE=true` — required: the server refuses to start with a non-localhost issuer and `session.secure: false`)
 5. **Consider PostgreSQL** for multi-instance deployments (`storage.driver: postgres`)
 
 See [../guides/deploy/configuration.md](../guides/deploy/configuration.md) for operator-facing configuration prose, and [../reference/configuration.md](../reference/configuration.md) for the field-by-field schema.

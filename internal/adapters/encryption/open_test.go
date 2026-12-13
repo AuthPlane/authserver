@@ -6,6 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -294,6 +297,40 @@ func TestOpen_VaultTransit(t *testing.T) {
 		}, observability.NewNoop())
 		if err == nil || !strings.Contains(err.Error(), "vault transit encrypt client") {
 			t.Fatalf("err = %v, want a wrapped vault-client error", err)
+		}
+	})
+
+	t.Run("approle logs in with the ids from the named env vars", func(t *testing.T) {
+		var gotPath, gotBody string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			gotPath, gotBody = r.URL.Path, string(b)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"auth":{"client_token":"s.from-approle","lease_duration":3600}}`)
+		}))
+		defer srv.Close()
+		t.Setenv("AP_TEST_ROLE_ID", "role-123")
+		t.Setenv("AP_TEST_SECRET_ID", "secret-456")
+		enc, err := encryption.Open(context.Background(), config.DataEncryptionConfig{
+			Driver: "vault_transit_encrypt",
+			VaultTransitEncrypt: config.VaultTransitEncryptConfig{
+				Address:    srv.URL,
+				AuthMethod: "approle",
+				AppRole:    config.DataEncAppRoleConfig{RoleIDEnv: "AP_TEST_ROLE_ID", SecretIDEnv: "AP_TEST_SECRET_ID"},
+				KeyName:    "authserver-data",
+			},
+		}, observability.NewNoop())
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		if closer, ok := enc.(interface{ Close() error }); ok {
+			defer func() { _ = closer.Close() }()
+		}
+		if gotPath != "/v1/auth/approle/login" {
+			t.Errorf("login path = %q, want /v1/auth/approle/login", gotPath)
+		}
+		if !strings.Contains(gotBody, "role-123") || !strings.Contains(gotBody, "secret-456") {
+			t.Errorf("login body = %q, want both ids", gotBody)
 		}
 	})
 }

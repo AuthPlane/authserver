@@ -2,11 +2,11 @@
 
 # Kubernetes — raw manifests (Helm-free)
 
-For GitOps pipelines (Argo CD with Kustomize, Flux + Jsonnet, hand-rolled YAML) where Helm isn't on the path. The manifests below mirror what the [Helm chart](helm.md) renders, minus templating.
+For GitOps pipelines (Argo CD with Kustomize, Flux + Jsonnet, hand-rolled YAML) where Helm isn't on the path. The manifests below are a hand-written equivalent of what the [Helm chart](helm.md) renders with release name `authplane`: the same ports (9000 public, 9001 admin), probes, labels, container name, Secret keys, Service names (`authplane`, `authplane-admin`) and container hardening, minus templating. The differences: one Secret holds every value here, and config comes from a `ConfigMap` mounted at `/config` (the chart uses a Secret at `/etc/authplane`).
 
 ## What you'll achieve in 10 minutes
 
-- A `Deployment` + dual `Service` + dual `Ingress` topology, plus a PDB.
+- A `Deployment`, two `Service`s (public and admin), a public `Ingress`, and a PDB.
 - Secrets sourced from a `Secret`, config from a `ConfigMap`, DB DSN from another `Secret`.
 - A working multi-replica deploy when paired with `signing.key_store: postgres_key`.
 
@@ -34,8 +34,8 @@ metadata: { name: authplane }
 kubectl create secret generic authplane-secrets -n authplane \
   --from-literal=session-secret=$(openssl rand -hex 32) \
   --from-literal=admin-api-key=$(openssl rand -hex 32) \
-  --from-literal=data-enc-key=$(openssl rand -hex 32) \
-  --from-literal=postgres-dsn="postgres://authplane:$PG_PASS@postgres.prod.svc:5432/authplane?sslmode=require"
+  --from-literal=aes-master-key=$(openssl rand -hex 32) \
+  --from-literal=dsn="postgres://authplane:$PG_PASS@postgres.prod.svc:5432/authplane?sslmode=require"
 ```
 
 For real GitOps use SealedSecrets / SOPS / External Secrets Operator.
@@ -88,10 +88,11 @@ metadata:
   namespace: authplane
 spec:
   replicas: 3
-  selector: { matchLabels: { app: authplane } }
+  selector:
+    matchLabels: { app.kubernetes.io/name: authplane, app.kubernetes.io/instance: authplane }
   template:
     metadata:
-      labels: { app: authplane }
+      labels: { app.kubernetes.io/name: authplane, app.kubernetes.io/instance: authplane }
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port:   "9001"        # /metrics lives on the admin port
@@ -102,9 +103,14 @@ spec:
         runAsNonRoot: true
         runAsUser: 65534
         fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
       containers:
-        - name: authserver
-          image: authplane/authserver:latest   # pin to a released tag (e.g. :0.2.1) in production
+        - name: authplane
+          image: authplane/authserver:0.2.5    # pin a released tag; never :latest in production
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           args: ["serve", "--config", "/config/config.yaml"]
           ports:
             - { name: http,  containerPort: 9000 }
@@ -115,11 +121,12 @@ spec:
             - name: AUTHPLANE_ADMIN_API_KEY
               valueFrom: { secretKeyRef: { name: authplane-secrets, key: admin-api-key } }
             - name: AUTHPLANE_STORAGE_POSTGRES_DSN
-              valueFrom: { secretKeyRef: { name: authplane-secrets, key: postgres-dsn } }
+              valueFrom: { secretKeyRef: { name: authplane-secrets, key: dsn } }
             - name: AUTHPLANE_DATA_ENC_KEY
-              valueFrom: { secretKeyRef: { name: authplane-secrets, key: data-enc-key } }
+              valueFrom: { secretKeyRef: { name: authplane-secrets, key: aes-master-key } }
           volumeMounts:
             - { name: config, mountPath: /config, readOnly: true }
+            - { name: data, mountPath: /data }   # writable scratch; the root filesystem is read-only
           # Both on /livez, which checks nothing. Liveness must not depend on the
           # database (a restart cannot fix it, and cannot even succeed — the
           # server migrates at startup). Readiness must not either: readiness is
@@ -141,9 +148,11 @@ spec:
       volumes:
         - name: config
           configMap: { name: authplane-config }
+        - name: data
+          emptyDir: {}
 ```
 
-The init container shown in earlier docs (running `authserver migrate`) is optional — `authserver serve` migrates on boot. Keep an init container only if you want to gate the rollout on Postgres reachability separately from the main container's startup probe.
+No init container is needed: `authserver serve` migrates on boot. Add one only if you want to gate the rollout on Postgres reachability (the Helm chart does, with a wait for the Postgres port).
 
 ### 5. Services
 
@@ -152,7 +161,7 @@ apiVersion: v1
 kind: Service
 metadata: { name: authplane, namespace: authplane }
 spec:
-  selector: { app: authplane }
+  selector: { app.kubernetes.io/name: authplane, app.kubernetes.io/instance: authplane }
   ports: [{ name: http, port: 9000, targetPort: http }]
 ---
 apiVersion: v1
@@ -160,7 +169,7 @@ kind: Service
 metadata: { name: authplane-admin, namespace: authplane }
 spec:
   type: ClusterIP                            # never expose externally
-  selector: { app: authplane }
+  selector: { app.kubernetes.io/name: authplane, app.kubernetes.io/instance: authplane }
   ports: [{ name: admin, port: 9001, targetPort: admin }]
 ```
 
@@ -195,7 +204,8 @@ kind: PodDisruptionBudget
 metadata: { name: authplane, namespace: authplane }
 spec:
   minAvailable: 2
-  selector: { matchLabels: { app: authplane } }
+  selector:
+    matchLabels: { app.kubernetes.io/name: authplane, app.kubernetes.io/instance: authplane }
 ```
 
 ### 8. Schedule the purge CronJob
@@ -224,7 +234,7 @@ curl -fsS -H "Authorization: Bearer $ADMIN_KEY" http://localhost:9001/admin/stat
 
 ## Runbook
 
-- **Rolling update**: `kubectl set image deploy/authplane authserver=...`. Migrations apply on each new pod's startup. Old pods drain bounded by `terminationGracePeriodSeconds` (≥ `server.shutdown_wait`).
+- **Rolling update**: `kubectl -n authplane set image deploy/authplane authplane=authplane/authserver:<tag>`. Migrations apply on each new pod's startup. Old pods drain bounded by `terminationGracePeriodSeconds` (≥ `server.shutdown_wait`).
 - **Rotate signing key**: `kubectl -n authplane exec deploy/authplane -- /authserver admin key rotate --config /config/config.yaml` (verified against [`cli.md#cli-admin-key-rotate`](../../reference/cli.md#cli-admin-key-rotate)). Pass the same `--config` the Deployment above starts the server with; without it the CLI refuses to run rather than rotate a default key store the server never reads. The admin API (`POST /admin/keys/rotate`) does the same and also writes a `key.rotated` audit row. With `postgres_key`, NOTIFY tells every replica as soon as the rotation commits; each pod also publishes the new key before it signs a token with it, and within 60 seconds in any case.
 - **Backup**: see [Backup & purge → PostgreSQL](backup-and-purge.md#postgresql-backup).
 
@@ -233,7 +243,7 @@ curl -fsS -H "Authorization: Bearer $ADMIN_KEY" http://localhost:9001/admin/stat
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | Pods CrashLoopBackOff with `admin.api_key is required` | `AUTHPLANE_ADMIN_API_KEY` env not injected from the Secret | Confirm `valueFrom.secretKeyRef` paths match Secret keys; re-roll. |
-| Multi-replica JWKS inconsistent | Replicas using `keyfile` with a `ReadWriteOnce` PVC on different nodes | Switch `signing.key_store` to `postgres_key` (or `vault_transit`); remove the PVC. |
+| Multi-replica JWKS inconsistent | Replicas using `keyfile`, which is single-instance | Switch `signing.key_store` to `postgres_key` (or `vault_transit`); remove the PVC. |
 | In-flight requests aborted on rollout | `terminationGracePeriodSeconds` too low | Bump to ≥ `server.shutdown_wait` + LB drain. |
 | Browser MCP client fails CORS | `server.allowed_origins` empty (startup `WARN`) | Add origins to the ConfigMap; bounce pods. |
 | Admin Service receives external traffic | Admin Service typed `LoadBalancer` or behind public Ingress | Set `type: ClusterIP`; expose only via `kubectl port-forward` or a private ingress. |

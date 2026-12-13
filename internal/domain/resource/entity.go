@@ -12,3 +12,15 @@ type Scope struct {
 	Description string
 	Upstream    string
 }
+
+// UpstreamName is the scope string a Broker resource uses with its upstream
+// provider: Upstream when set, otherwise Name, which is then already the
+// upstream's own scope string. The connect request, the vend request and the
+// AS's vend-time check against the user's grant all use it, so a scope is
+// requested and checked under the same string.
+func (s Scope) UpstreamName() string {
+	if s.Upstream != "" {
+		return s.Upstream
+	}
+	return s.Name
+}

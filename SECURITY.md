@@ -8,7 +8,7 @@ Only the latest minor release receives security patches. Authplane is in early d
 
 **Please do not open a public GitHub issue for security vulnerabilities.**
 
-Instead, use [GitHub Private Vulnerability Reporting](https://github.com/authplane/authserver/security/advisories/new) to submit your report. This ensures:
+Instead, use [GitHub Private Vulnerability Reporting](https://github.com/AuthPlane/authserver/security/advisories/new) to submit your report. This ensures:
 
 - Your report is confidential and only visible to maintainers
 - We can coordinate a fix before public disclosure
@@ -56,8 +56,8 @@ Authplane's security design, and the operator procedures that implement it, are 
 - [Key Rotation](docs/guides/operate/key-rotation.md) — operator runbook
 - [Verifying releases](docs/guides/deploy/verifying-releases.md) — cosign signature and SBOM verification for release artifacts and container images
 
-Every push and pull request runs `govulncheck` over all three Go modules in the repository (the root, `e2e/`, `compliance/`) and Trivy over the built container image; Dependabot watches the same three modules, the admin UI's npm tree, the GitHub Actions pins, and the base-image digests in `build/Dockerfile`.
+Every push and pull request runs `govulncheck` over the root and `e2e/` Go modules and Trivy over the built container image.
 
 ## Contact
 
-For non-vulnerability security questions, open a [discussion](https://github.com/authplane/authserver/discussions).
+For non-vulnerability security questions, open a [discussion](https://github.com/AuthPlane/authserver/discussions).

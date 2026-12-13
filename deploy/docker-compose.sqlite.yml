@@ -30,8 +30,8 @@ services:
       # Optional OAuth grants — defaulted ON in the dev stack so every
       # MCP flow (auth-code, client-credentials, token-exchange / Broker
       # vending, DPoP) works out of the box. Production deployments should
-      # leave them off unless they're needed (the binary defaults are off
-      # for safety; this compose only flips them on for the demo).
+      # leave them off unless they're needed (the binary defaults are on
+      # since 0.2.0; this compose sets them explicitly for the demo).
       AUTHPLANE_CLIENT_CREDENTIALS_ENABLED: ${AUTHPLANE_CLIENT_CREDENTIALS_ENABLED:-true}
       AUTHPLANE_DPOP_ENABLED: ${AUTHPLANE_DPOP_ENABLED:-true}
       AUTHPLANE_TOKEN_EXCHANGE_ENABLED: ${AUTHPLANE_TOKEN_EXCHANGE_ENABLED:-true}

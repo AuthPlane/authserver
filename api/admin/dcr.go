@@ -9,6 +9,7 @@ import (
 	"github.com/authplane/authserver/api/shared"
 	"github.com/authplane/authserver/internal/domain/audit"
 	"github.com/authplane/authserver/internal/observability"
+	"github.com/authplane/authserver/internal/ports/output"
 )
 
 // DCRAdmin is the local interface for reading/setting DCR mode at runtime.
@@ -39,7 +40,7 @@ type dcrSettingsHandler struct {
 }
 
 // settingsKey is the runtime_settings key used to persist DCR mode.
-const dcrModeSettingsKey = "dcr_mode"
+const dcrModeSettingsKey = output.DCRModeSettingKey
 
 // validDCRModes lists accepted DCR mode values.
 var validDCRModes = map[string]bool{

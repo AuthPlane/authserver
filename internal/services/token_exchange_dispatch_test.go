@@ -2373,3 +2373,41 @@ func TestTokenExchangeService_Dispatch_MintTarget_ExpiredSubjectWithinSkew_Refus
 		t.Errorf("issuances = %d, want none for a refused exchange", len(rows))
 	}
 }
+
+// Self-exchange skips the consent gate only for the resource the subject
+// token was issued for. A token for calendar-mcp exchanged for payroll-mcp,
+// which the user never consented to, used to be issued; it now goes through
+// the consent gate and is refused.
+func TestTokenExchangeService_Dispatch_SelfExchange_OtherResource_RequiresConsent(t *testing.T) {
+	setup := newDispatchSetup(t) // AllowSelfExchange: true
+	ctx := context.Background()
+
+	self, secret := setup.createClientWithID(t, "selfx-agent", true)
+	resA := setup.seedMintResource(t, "calendar-mcp", []string{"read"}, nil)
+	_ = setup.seedMintResource(t, "payroll-mcp", []string{"read"}, nil)
+	setup.seedUser(t, "selfx-user")
+	setup.seedConsentGrant(t, "selfx-user", self.ID, resA.ID, []string{"read"})
+
+	claims := defaultSubjectClaims(self.ID)
+	claims.Subject = "selfx-user"
+	claims.Scope = "read"
+	claims.Audience = []string{resA.URI}
+	subject := setup.mintSubjectToken(t, claims)
+
+	if _, err := setup.svc.Exchange(ctx, input.TokenExchangeRequest{
+		SubjectToken: subject, SubjectTokenType: token.TokenTypeAccessToken,
+		ClientID: self.ID, ClientSecret: secret,
+		Resource: "payroll-mcp", Scope: "read",
+	}); err == nil {
+		t.Fatal("self-exchange to a resource without consent: want refusal, got a token")
+	}
+
+	// The same token still self-exchanges for its own resource.
+	if _, err := setup.svc.Exchange(ctx, input.TokenExchangeRequest{
+		SubjectToken: subject, SubjectTokenType: token.TokenTypeAccessToken,
+		ClientID: self.ID, ClientSecret: secret,
+		Resource: "calendar-mcp", Scope: "read",
+	}); err != nil {
+		t.Fatalf("self-exchange for the subject token's own resource: %v", err)
+	}
+}

@@ -93,7 +93,7 @@ DCRConfig controls Dynamic Client Registration behavior.
 | `dcr.approved_redirects` | `[]string` | — | `AUTHPLANE_DCR_APPROVED_REDIRECTS` | — |
 | `dcr.default_refresh_expiry` | `duration` | `168h` | `AUTHPLANE_DCR_DEFAULT_REFRESH_EXPIRY` | — |
 | `dcr.default_token_expiry` | `duration` | `15m` | `AUTHPLANE_DCR_DEFAULT_TOKEN_EXPIRY` | — |
-| `dcr.mode` | `string` | `open` | `AUTHPLANE_DCR_MODE` | "open", "approved_redirects", "admin_only" |
+| `dcr.mode` | `string` | `open` | `AUTHPLANE_DCR_MODE` | Mode: "open", "approved_redirects", "admin_only". With the admin API enabled, a mode persisted through it (PATCH /admin/settings/dcr, or authserver admin dcr set) takes precedence, on every such server. |
 | `dcr.rate_limit` | `float64` | `10` | `AUTHPLANE_DCR_RATE_LIMIT` | — |
 | `dcr.rate_limit_burst` | `int` | `20` | `AUTHPLANE_DCR_RATE_LIMIT_BURST` | — |
 
@@ -106,7 +106,7 @@ CIMDConfig controls Client ID Metadata Document handling.
 | Key | Type | Default | Env var | Notes |
 | --- | --- | --- | --- | --- |
 | `cimd.allow_private_addresses` | `bool` | `false` | `AUTHPLANE_CIMD_ALLOW_PRIVATE_ADDRESSES` | AllowPrivateAddresses turns off SSRF address filtering for CIMD document fetches, at both the URL check and the dial. Local development only: with it set, a document URL may resolve to loopback, RFC 1918 space or the cloud metadata endpoint. Validate refuses it unless server.issuer is localhost, so it cannot be left on in a deployment. |
-| `cimd.cache_ttl` | `duration` | `1h` | `AUTHPLANE_CIMD_CACHE_TTL` | — |
+| `cimd.cache_ttl` | `duration` | `1h` | `AUTHPLANE_CIMD_CACHE_TTL` | upper bound on caching a fetched document during registration; a stored CIMD client is not re-fetched |
 | `cimd.enabled` | `bool` | `true` | `AUTHPLANE_CIMD_ENABLED` | — |
 | `cimd.fetch_timeout` | `duration` | `10s` | `AUTHPLANE_CIMD_FETCH_TIMEOUT` | — |
 | `cimd.require_https` | `bool` | `true` | `AUTHPLANE_CIMD_REQUIRE_HTTPS` | — |
@@ -150,12 +150,13 @@ AdminConfig controls the admin API server.
 
 | Key | Type | Default | Env var | Notes |
 | --- | --- | --- | --- | --- |
-| `admin.address` | `string` | `:9001` | `AUTHPLANE_ADMIN_ADDRESS` | — |
+| `admin.address` | `string` | `:9001` | `AUTHPLANE_ADMIN_ADDRESS` | Address is the admin listen address. With no api_key and a localhost issuer, an address without a host (the default ":9001") listens on 127.0.0.1 only; give a host, such as 0.0.0.0:9001, to listen elsewhere. |
 | `admin.api_key` | `string` | — | `AUTHPLANE_ADMIN_API_KEY` | Required when admin is enabled and server.issuer is not localhost. |
 | `admin.audit_default_lookback` | `duration` | `24h` | `AUTHPLANE_ADMIN_AUDIT_DEFAULT_LOOKBACK` | AuditDefaultLookback is how far back GET /admin/audit reaches when the caller omits since. AuditMaxLookback is the furthest back a caller may ask; a request beyond it is rejected rather than silently narrowed, so a client is never handed a short answer to a long question. audit_events is the highest-volume table in the schema, and the feed pages on offset, so both bounds exist to stop one request walking all of it. They are here, and not constants, because only the deployment knows its compliance window: an operator retaining a year of audit for an exporter raises audit_max_lookback rather than losing reach over its own data. |
 | `admin.audit_max_lookback` | `duration` | `720h` | `AUTHPLANE_ADMIN_AUDIT_MAX_LOOKBACK` | — |
 | `admin.burst` | `int` | — | — | Burst size for rate limiter |
 | `admin.enabled` | `bool` | `true` | `AUTHPLANE_ADMIN_ENABLED` | — |
+| `admin.idle_timeout` | `duration` | `120s` | `AUTHPLANE_ADMIN_IDLE_TIMEOUT` | IdleTimeout is how long the admin listener keeps an idle keep-alive connection open; 0 means the default, 120s. Raise it above the idle reuse window of any proxy in front of the listener (Envoy and Istio reuse for up to an hour, Google Cloud load balancers for 600s), or the proxy can send a request on a connection the server is closing. Any client that reaches the port can hold a connection open this long, so a long value is for a listener only the proxy can reach. |
 | `admin.requests_per_second` | `float64` | — | — | Per-IP rate limit (0 = no limit) |
 
 ## `oauth`
@@ -178,6 +179,11 @@ OIDCConfig controls upstream OIDC federation (single provider, OSS).
 
 | Key | Type | Default | Env var | Notes |
 | --- | --- | --- | --- | --- |
+| `oidc.allow_private_addresses` | `bool` | — | `AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES` | AllowPrivateAddresses lets the upstream IdP's issuer, discovery, JWKS, token and userinfo URLs (and, with protocol oauth2, the three configured endpoints) resolve to loopback, RFC 1918 or other private addresses, which the SSRF guard otherwise refuses. Link-local addresses (the cloud metadata endpoint 169.254.169.254) stay refused. Set it for an IdP on the same host, in a docker-compose network or inside the cluster (Keycloak, Dex, Authentik). The addresses come from the operator's own configuration and the IdP's discovery document, never from a caller, so unlike cimd.allow_private_addresses it is allowed with any server.issuer; serve logs a warning while it is on. Default false |
+| `oidc.authorization_endpoint` | `string` | — | `AUTHPLANE_OIDC_AUTHORIZATION_ENDPOINT` | oauth2 only: upstream authorization endpoint (https) |
+| `oidc.claims.email` | `string` | — | `AUTHPLANE_OIDC_CLAIMS_EMAIL` | oauth2 only: member holding the email (default "email") |
+| `oidc.claims.name` | `string` | — | `AUTHPLANE_OIDC_CLAIMS_NAME` | oauth2 only: member holding the display name (default "name") |
+| `oidc.claims.subject` | `string` | — | `AUTHPLANE_OIDC_CLAIMS_SUBJECT` | oauth2 only: member holding the stable provider user id (default "sub"; Facebook: "id") |
 | `oidc.client_id` | `string` | — | `AUTHPLANE_OIDC_CLIENT_ID` | client_id registered with upstream IdP Required when oidc is enabled. |
 | `oidc.client_secret` | `string` | — | `AUTHPLANE_OIDC_CLIENT_SECRET` | client_secret registered with upstream IdP |
 | `oidc.client_secret_env` | `string` | — | — | DEPRECATED: pre-v0.1.2 name for client_secret_ref; normalized into ClientSecretRef at load time. Also marks the ref as legacy-sourced, which exempts it from the CONNECTOR_*/AUTHPLANE_VAULT_* naming rule. Remove in a future release. |
@@ -187,9 +193,14 @@ OIDCConfig controls upstream OIDC federation (single provider, OSS).
 | `oidc.enabled` | `bool` | — | `AUTHPLANE_OIDC_ENABLED` | — |
 | `oidc.include_groups_scope` | `bool` | `true` | `AUTHPLANE_OIDC_INCLUDE_GROUPS_SCOPE` | auto-include "groups" scope if upstream supports it (default true) |
 | `oidc.issuer` | `string` | — | `AUTHPLANE_OIDC_ISSUER` | upstream issuer URL (e.g., https://accounts.google.com) Required when oidc is enabled. |
+| `oidc.protocol` | `string` | — | `AUTHPLANE_OIDC_PROTOCOL` | "oidc" (default) or "oauth2" |
 | `oidc.redirect_uri` | `string` | — | `AUTHPLANE_OIDC_REDIRECT_URI` | explicit redirect_uri for OIDC callback Required when oidc is enabled. |
 | `oidc.scopes` | `[]string` | — | `AUTHPLANE_OIDC_SCOPES` | OIDC scopes; defaults to ["openid","email","profile"] |
 | `oidc.show_local_login` | `bool` | `true` | `AUTHPLANE_OIDC_SHOW_LOCAL_LOGIN` | local password login: false hides the form and POST /login answers 404 (default true) |
+| `oidc.token_endpoint` | `string` | — | `AUTHPLANE_OIDC_TOKEN_ENDPOINT` | oauth2 only: upstream token endpoint (https) |
+| `oidc.token_endpoint_auth_method` | `string` | — | `AUTHPLANE_OIDC_TOKEN_ENDPOINT_AUTH_METHOD` | client_secret_basic (default) or client_secret_post |
+| `oidc.userinfo_appsecret_proof` | `bool` | — | `AUTHPLANE_OIDC_USERINFO_APPSECRET_PROOF` | oauth2 only: send appsecret_proof on the userinfo call (default false) |
+| `oidc.userinfo_endpoint` | `string` | — | `AUTHPLANE_OIDC_USERINFO_ENDPOINT` | oauth2 only: JSON userinfo endpoint (https; may carry a query such as ?fields=id,name,email) |
 
 ## `observability`
 
@@ -286,7 +297,7 @@ TokenExchangeConfig controls RFC 8693 token exchange.
 
 | Key | Type | Default | Env var | Notes |
 | --- | --- | --- | --- | --- |
-| `token_exchange.allow_self_exchange` | `bool` | — | `AUTHPLANE_TOKEN_EXCHANGE_ALLOW_SELF_EXCHANGE` | when true, client may exchange its own token for narrower scope (default: false) |
+| `token_exchange.allow_self_exchange` | `bool` | — | `AUTHPLANE_TOKEN_EXCHANGE_ALLOW_SELF_EXCHANGE` | when true, client may exchange its own token for narrower scope without consent; a token bound to another resource still needs consent for the target (default: false) |
 | `token_exchange.enabled` | `bool` | `true` | `AUTHPLANE_TOKEN_EXCHANGE_ENABLED` | — |
 | `token_exchange.max_chain_depth` | `int` | `5` | `AUTHPLANE_TOKEN_EXCHANGE_MAX_CHAIN_DEPTH` | maximum delegation chain depth (required when enabled, 1-10) |
 | `token_exchange.token_expiry` | `duration` | `1h` | `AUTHPLANE_TOKEN_EXCHANGE_TOKEN_EXPIRY` | TTL for exchanged tokens (required when enabled) |
@@ -309,6 +320,7 @@ ConnectConfig controls the upstream-connection OAuth connect flow.
 
 | Key | Type | Default | Env var | Notes |
 | --- | --- | --- | --- | --- |
+| `connect.allow_private_addresses` | `bool` | — | `AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES` | AllowPrivateAddresses lets Broker provider endpoints (the token and revoke URLs the server calls on connect callback, vend and revoke, for the oauth and service_account protocols) be or resolve to a loopback, RFC 1918, CGNAT, ULA or other private address, for a provider the operator runs on a private network (GitLab, Jira Data Center, an internal OAuth server). Link-local addresses, where the cloud metadata endpoints are, stay refused. Provider URLs come from admin configuration, never from a caller, so unlike cimd.allow_private_addresses it is allowed with any server.issuer; serve warns at start while it is on. While it is on, whoever holds the Admin API key can point a provider at an internal service and make the server send it token and revoke requests; keep it off unless a provider needs it. Env: AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES (default: false). |
 | `connect.allowed_return_urls` | `[]string` | — | `AUTHPLANE_CONNECT_ALLOWED_RETURN_URLS` | — |
 | `connect.redirect_base_url` | `string` | — | `AUTHPLANE_CONNECT_REDIRECT_BASE_URL` | Base URL for OAuth callbacks |
 | `connect.state_secret` | `string` | — | `AUTHPLANE_CONNECT_STATE_SECRET` | HMAC key for state tokens (required, min 32 chars) |

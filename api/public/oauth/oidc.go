@@ -19,6 +19,14 @@ import (
 
 const (
 	oidcStateCookieName = "authserver_oidc_state"
+	// oidcHostStateCookieName is the state cookie's name when the session
+	// policy sets Secure. The __Host- prefix makes the browser
+	// refuse it unless it is Secure, has Path=/ and no Domain, so a sibling
+	// host can neither set nor shadow it.
+	oidcHostStateCookieName = "__Host-" + oidcStateCookieName
+	// oidcMaxRedirectBytes caps the post-login redirect so the sealed state
+	// stays at most 1500 characters.
+	oidcMaxRedirectBytes = 944
 	// oidcStateClockSkew tolerates client/server clock drift in the
 	// "future" direction. Migrated from verifyState pre-refactor.
 	oidcStateClockSkew = -1 * time.Minute
@@ -39,6 +47,12 @@ func (h *oidcHandler) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	redirect := r.URL.Query().Get("redirect")
 	if redirect == "" {
 		redirect = "/"
+	}
+	if len(redirect) > oidcMaxRedirectBytes {
+		// Refused before any cookie is set, so the browser keeps nothing.
+		h.obs.Logger.WarnContext(r.Context(), "OIDC start refused: redirect too long", "redirect_bytes", len(redirect))
+		shared.RenderTemplate(r.Context(), w, http.StatusBadRequest, oidcErrorTmpl, h.oidcError(r, "The sign-in link is too long. Please go back and try again."))
+		return
 	}
 
 	nonce := randomHex(32)
@@ -120,6 +134,31 @@ func (h *oidcHandler) handleOIDCCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// The cookie name depends on Secure, so the policy must resolve before
+	// any cookie is read: guessing the name could read a planted unprefixed
+	// cookie where /oidc/start set the __Host- one. On an outage the state
+	// cookie is burned under both names and the callback answers 500 before
+	// any token request, so the (state, nonce) pair cannot be replayed.
+	policy, err := h.session.CookiePolicy(ctx)
+	if err != nil {
+		h.obs.Logger.ErrorContext(ctx, "OIDC state cookie policy resolution failed on callback", "error", err)
+		h.burnOIDCStateCookie(ctx, w, true, http.SameSiteLaxMode)  // __Host- name, Path=/
+		h.burnOIDCStateCookie(ctx, w, false, http.SameSiteLaxMode) // unprefixed name, mount path
+		shared.RenderTemplate(ctx, w, http.StatusInternalServerError, oidcErrorTmpl, h.oidcError(r, "Sign-in is temporarily unavailable. Please try again later."))
+		return
+	}
+	secure, sameSite := h.stateCookieSecure(policy), policy.EffectiveSameSite()
+	cookieName := oidcStateCookieNameFor(secure)
+	// More than one cookie of the name in use means one was planted (or
+	// shadowed); which one the browser sent first is not something to trust.
+	// Refused before the state is decoded.
+	stateCookies := r.CookiesNamed(cookieName)
+	if len(stateCookies) > 1 {
+		h.obs.Logger.WarnContext(ctx, "OIDC state cookie duplicated", "count", len(stateCookies))
+		shared.RenderTemplate(ctx, w, http.StatusBadRequest, oidcErrorTmpl, h.oidcError(r, "Invalid or expired state. Please try again."))
+		return
+	}
+
 	state, err := h.codec.Decode(ctx, []byte(stateRaw))
 	if err != nil {
 		h.obs.Logger.WarnContext(ctx, "OIDC state decode failed", "error", err)
@@ -145,18 +184,25 @@ func (h *oidcHandler) handleOIDCCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Browser binding — unchanged in behavior; reads state.BrowserNonce now.
-	stateCookie, err := r.Cookie(oidcStateCookieName)
-	if err != nil || !hmac.Equal([]byte(stateCookie.Value), []byte(state.BrowserNonce)) {
+	// The port requires a non-empty verifier, nonce and browser nonce; a
+	// substituted codec that returns less must not skip PKCE.
+	if state.Verifier == "" || state.Nonce == "" || state.BrowserNonce == "" {
+		h.obs.Logger.WarnContext(ctx, "OIDC state decoded with an empty field")
+		shared.RenderTemplate(ctx, w, http.StatusBadRequest, oidcErrorTmpl, h.oidcError(r, "Invalid or expired state. Please try again."))
+		return
+	}
+
+	// Browser binding: exactly one cookie of the name in use, equal to the
+	// sealed browser nonce.
+	if len(stateCookies) != 1 || !hmac.Equal([]byte(stateCookies[0].Value), []byte(state.BrowserNonce)) {
 		h.obs.Logger.WarnContext(ctx, "OIDC state cookie mismatch")
 		shared.RenderTemplate(ctx, w, http.StatusBadRequest, oidcErrorTmpl, h.oidcError(r, "Invalid or expired state. Please try again."))
 		return
 	}
-	// Once binding passes the one-time cookie is ALWAYS burned. The delete needs
-	// no policy (Secure/SameSite don't participate in the overwrite match), so it
-	// never resolves the provider and can't be wedged into leaving the (state,
-	// nonce) pair replayable.
-	h.clearOIDCStateCookie(ctx, w)
+	// Once binding passes the one-time cookie is ALWAYS burned, with the
+	// policy already resolved above, so the burn can't be wedged into leaving
+	// the (state, nonce) pair replayable.
+	h.burnOIDCStateCookie(ctx, w, secure, sameSite)
 
 	u, err := h.oidc.AuthenticateOIDC(ctx, code, state.Nonce, state.Verifier)
 	if err != nil {
@@ -207,45 +253,74 @@ func (h *oidcHandler) handleOIDCCallback(w http.ResponseWriter, r *http.Request)
 	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
-// stateCookiePath scopes the OIDC state cookie to the AS mount (or "/" at the
-// root) via the URLBuilder, matching the session cookie. A resolution error
-// falls back to "/" (warn-logged, not fatal). Set and Clear MUST agree.
-func (h *oidcHandler) stateCookiePath(ctx context.Context) string {
+// stateCookieSecure applies the boot Secure floor to the session policy, as
+// the session cookie does: a provider may tighten Secure but never downgrade
+// an HTTPS deployment.
+func (h *oidcHandler) stateCookieSecure(policy output.SessionConfig) bool {
+	return policy.Secure || h.session.SecureFloor()
+}
+
+// oidcStateCookieNameFor names the state cookie: __Host- when Secure, the
+// old name otherwise (local development over plain HTTP).
+func oidcStateCookieNameFor(secure bool) string {
+	if secure {
+		return oidcHostStateCookieName
+	}
+	return oidcStateCookieName
+}
+
+// stateCookiePath is "/" for the __Host- cookie, which requires it. Without
+// Secure it scopes the cookie to the AS mount (or "/" at the root) via the
+// URLBuilder, matching the session cookie; a resolution error falls back to
+// "/" (warn-logged, not fatal). Set and Clear MUST agree.
+func (h *oidcHandler) stateCookiePath(ctx context.Context, secure bool) string {
+	if secure {
+		return "/"
+	}
 	return shared.ResolvePath(ctx, h.urls, "/", h.obs.Logger)
 }
 
 func (h *oidcHandler) setOIDCStateCookie(ctx context.Context, w http.ResponseWriter, nonce string, maxAge time.Duration, policy output.SessionConfig) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     oidcStateCookieName,
+	secure := h.stateCookieSecure(policy)
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: HttpOnly is set; Secure and SameSite follow the session policy, and config validation allows Secure off only for a localhost issuer
+		Name:     oidcStateCookieNameFor(secure),
 		Value:    nonce,
-		Path:     h.stateCookiePath(ctx),
+		Path:     h.stateCookiePath(ctx, secure),
 		MaxAge:   shared.CookieMaxAgeSeconds(maxAge),
 		HttpOnly: true,
-		// Same boot Secure floor as the session cookie: a provider may tighten
-		// Secure but never downgrade an HTTPS deployment. EffectiveSameSite
-		// applies the zero-value (omitted-attribute) backstop.
-		Secure:   policy.Secure || h.session.SecureFloor(),
+		Secure:   secure,
+		// EffectiveSameSite applies the zero-value (omitted-attribute) backstop.
 		SameSite: policy.EffectiveSameSite(),
 	})
 }
 
-// clearOIDCStateCookie burns the one-time state cookie. SameSite doesn't
-// participate in the browser's overwrite match, but it does govern whether the
-// browser accepts the Set-Cookie cross-site — so the delete carries the
-// configured SameSite when the policy resolves best-effort, and a safe Lax +
-// boot Secure floor when it doesn't (the burn still can't be wedged by a
-// provider outage).
+// clearOIDCStateCookie burns the state cookie, resolving the policy best
+// effort: a safe Lax and the boot Secure floor when it doesn't resolve.
 func (h *oidcHandler) clearOIDCStateCookie(ctx context.Context, w http.ResponseWriter) {
-	sameSite := http.SameSiteLaxMode
-	secure := h.session.SecureFloor()
-	if policy, err := h.session.CookiePolicy(ctx); err == nil {
-		sameSite = policy.EffectiveSameSite()
-		secure = policy.Secure || h.session.SecureFloor()
+	secure, sameSite := h.stateCookieAttrs(ctx)
+	h.burnOIDCStateCookie(ctx, w, secure, sameSite)
+}
+
+// stateCookieAttrs resolves the state cookie's Secure and SameSite best
+// effort: the boot Secure floor and Lax when the policy doesn't resolve.
+func (h *oidcHandler) stateCookieAttrs(ctx context.Context) (bool, http.SameSite) {
+	policy, err := h.session.CookiePolicy(ctx)
+	if err != nil {
+		h.obs.Logger.WarnContext(ctx, "OIDC state cookie policy unresolved; using boot Secure floor", "error", err)
+		return h.session.SecureFloor(), http.SameSiteLaxMode
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     oidcStateCookieName,
+	return h.stateCookieSecure(policy), policy.EffectiveSameSite()
+}
+
+// burnOIDCStateCookie expires the one-time state cookie under the name and
+// path it was set with. SameSite doesn't participate in the browser's
+// overwrite match, but it does govern whether the browser accepts the
+// Set-Cookie cross-site, so the delete carries the configured SameSite.
+func (h *oidcHandler) burnOIDCStateCookie(ctx context.Context, w http.ResponseWriter, secure bool, sameSite http.SameSite) {
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: HttpOnly is set; Secure and SameSite follow the session policy, and config validation allows Secure off only for a localhost issuer
+		Name:     oidcStateCookieNameFor(secure),
 		Value:    "",
-		Path:     h.stateCookiePath(ctx),
+		Path:     h.stateCookiePath(ctx, secure),
 		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   secure,

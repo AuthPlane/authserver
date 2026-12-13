@@ -35,7 +35,7 @@ match
 where `ClientCredentialsService` is declared, with its constructor
 `NewClientCredentialsService` in the same file).
 
-Use the boilerplate from `CONTRIBUTING.md`:
+Add a compile-time assertion next to the constructor:
 
 ```go
 var _ input.<Grant>Port = (*<Grant>Service)(nil)
@@ -70,13 +70,17 @@ Add your dependency to the `oauth.Deps` struct alongside `Token`,
 
 ## 4. Gate the grant behind config
 
-Every new grant ships *disabled* by default. Add an `Enabled` bool to
+Gate every new grant behind an `Enabled` bool in
 `internal/config/config.go` and bind the env var in
 `internal/config/loader.go` using the
 `AUTHPLANE_<GRANT>_ENABLED` pattern — see the existing bindings in
 [`internal/config/loader.go`](../../internal/config/loader.go):
 `loadClientCredentialsFromEnv` (client credentials), `loadDPoPFromEnv`
 (DPoP), and `loadTokenExchangeFromEnv` (token exchange).
+
+Decide the default deliberately: the current grants are on by default since
+v0.2.0 and are still gated by client registration; default a new one to off
+if enabling it changes behaviour for existing deployments.
 
 `make docs-gen` regenerates `docs/reference/configuration.md` and
 `docs/reference/env-vars.md` from these sources — never hand-edit
@@ -118,7 +122,7 @@ refuse a registration that asks for a disabled grant.
 | Unit | `internal/services/<grant>_test.go` | Pure business logic against fakes (the existing `client_credentials_test.go`, `jwt_bearer_test.go`, `token_exchange_test.go` show the shape — table-driven, `gomock`-free) |
 | Adapter (if any new output port) | `internal/adapters/{sqlite,postgres}/<grant>_test.go` | Build-tagged `integration`, shared suite if appropriate |
 | HTTP-level | `api/public/oauth_test.go` | A `grant_type=<yours>` request reaches the handler and returns the expected token / error |
-| End-to-end | `e2e/scenarios/<grant>_test.go` | Build-tagged `e2e`; spin up the binary and drive the full grant against a Resource |
+| End-to-end | `e2e/scenarios/<grant>_test.go` | Build-tagged `e2e`; drive the full grant over HTTP against the harness server and a Resource |
 
 ## 8. Document the grant
 
@@ -137,7 +141,7 @@ refuse a registration that asks for a disabled grant.
 ## 9. Verify
 
 ```bash
-make ci-local                               # build + lint + boundaries + OSS + unit + vulncheck
+make ci-local                               # build + lint + boundaries + unit + integration + coverage + vulncheck
 make test-integration                       # adapter + service + api integration tests
 cd e2e && go test ./scenarios/... -tags=e2e -run YourGrant -count=1
 make docs-check                             # reference docs are not stale
@@ -157,4 +161,4 @@ Acceptance:
   hides it when off.
 - [ ] Disabled grant returns `unsupported_grant_type` with a
   `FeatureDisabledError` payload, not a generic 500.
-- [ ] e2e scenario covers the happy path end-to-end against a live binary.
+- [ ] e2e scenario covers the happy path end-to-end over HTTP.

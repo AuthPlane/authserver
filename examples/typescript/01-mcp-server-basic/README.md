@@ -63,6 +63,8 @@ and `npm install`s the project; subsequent runs start in seconds.
 For the all-in-containers flow (slower first build) use `make docker-run`
 / `make docker-clean`.
 
+`make docker-run` needs three edits in `.env` first: set `AUTHPLANE_SERVER_ISSUER` and `AUTHPLANE_ISSUER` to `http://authserver:9000`, uncomment `AUTHPLANE_SESSION_SECURE=true`, and add `AUTHPLANE_RESOURCE=http://localhost:8080/mcp`.
+
 ## Troubleshooting
 
 **`bind: address already in use` on `make run`**
@@ -220,7 +222,7 @@ describe what's happening so you can reproduce the flow by hand.
    [`docs/reference/cli.md#cli-admin-resource-create`](../../../docs/reference/cli.md#cli-admin-resource-create)):
 
    ```bash
-   docker compose exec authserver /authserver admin resource create \
+   docker exec authplane-tier01-as /authserver admin resource create --config /config.yaml \
      --slug demo-mcp \
      --uri http://localhost:8080/mcp \
      --backend-kind mint \
@@ -360,7 +362,7 @@ This example is wired for local development. Before deploying:
 |---|---|---|---|
 | `devMode: true` in `authplaneMcpAuth(...)` | `true` | **`false`** (or remove — it's the default) | Relaxes the SDK's SSRF guard so it accepts `http://`, `localhost`, and private-network issuers. Leaving it on in production weakens defense-in-depth against SSRF. |
 | `AUTHPLANE_ISSUER` | `http://localhost:9000` | `https://auth.example.com` | Production issuers MUST be `https://`. The AS itself refuses to start with a non-localhost issuer unless cookies are also `Secure` (see next row). |
-| `AUTHPLANE_SESSION_SECURE` | `true` (the example already sets this because `authserver:9000` is non-localhost) | `true` | Required by the AS's own startup validation whenever `server.issuer` is non-localhost. The AS refuses to start otherwise. Set to `false` only when both the issuer and Admin UI are reached strictly via `http://localhost`. |
+| `AUTHPLANE_SESSION_SECURE` | `unset` (only needed when the issuer is not localhost, e.g. the `make docker-run` flow, where `.env` must set it to `true`) | `true` | Required by the AS's own startup validation whenever `server.issuer` is non-localhost. The AS refuses to start otherwise. Set to `false` only when both the issuer and Admin UI are reached strictly via `http://localhost`. |
 | `AUTHPLANE_SESSION_SECRET` | `dev-session-secret-change-me` | `openssl rand -hex 32` | Used to sign session cookies — leaking it lets an attacker forge admin sessions. |
 | `AUTHPLANE_ADMIN_API_KEY` | `dev-admin-key-change-me` | `openssl rand -hex 32` | Bearer for the entire admin surface. Treat like a root password. |
 | Storage | SQLite in a Docker volume | PostgreSQL (`AUTHPLANE_STORAGE_DRIVER=postgres`) | SQLite is single-instance. PostgreSQL is required for HA. |

@@ -551,6 +551,60 @@ func RunIssuanceStoreTests(t *testing.T, newDeps func(*testing.T) IssuanceStoreS
 		assertRevoked(t, deps.Issuances, leaf.JTI, true)
 	})
 
+	// Every live Mint row of the user, on every resource and client, and the
+	// tokens exchanged from them; never another user's rows or a Broker row.
+	t.Run("RevokeBySubject_RevokesTheUsersMintRowsAndTheirDescendants", func(t *testing.T) {
+		deps := newDeps(t)
+		ctx := context.Background()
+		seedUser(t, deps.Users, "u-sub")
+		seedUser(t, deps.Users, "u-other")
+		r1 := seedMintResource(t, deps.Resources, "r-sub-1", "sub-1")
+		r2 := seedMintResource(t, deps.Resources, "r-sub-2", "sub-2")
+
+		now := time.Now().UTC().Truncate(time.Second)
+		a := newMintIssuance("iss-sub-a", "u-sub", "client-A", r1.ID, now)
+		b := newMintIssuance("iss-sub-b", "u-sub", "client-B", r2.ID, now)
+		// Exchanged from a, on another resource by another client; written
+		// with an empty subject so only the parent_jti walk reaches it.
+		child := newMintIssuance("iss-sub-child", "", "client-X", r2.ID, now.Add(time.Second))
+		child.ParentJTI = a.JTI
+		gone := newMintIssuance("iss-sub-gone", "u-sub", "client-A", r1.ID, now)
+		broker := newBrokerIssuance("iss-sub-broker", "u-sub", "client-A", r1.ID, now)
+		other := newMintIssuance("iss-sub-other", "u-other", "client-A", r1.ID, now)
+		for _, row := range []*resource.Issuance{a, b, child, gone, broker, other} {
+			if err := deps.Issuances.Insert(ctx, row); err != nil {
+				t.Fatalf("insert %s: %v", row.ID, err)
+			}
+		}
+		if err := deps.Issuances.Revoke(ctx, gone.ID); err != nil {
+			t.Fatalf("revoke %s: %v", gone.ID, err)
+		}
+
+		n, err := deps.Issuances.RevokeBySubject(ctx, "u-sub")
+		if err != nil {
+			t.Fatalf("revoke by subject: %v", err)
+		}
+		if n != 3 {
+			t.Fatalf("rows revoked = %d, want 3 (a, b and the token exchanged from a)", n)
+		}
+		assertRevoked(t, deps.Issuances, a.JTI, true)
+		assertRevoked(t, deps.Issuances, b.JTI, true)
+		assertRevoked(t, deps.Issuances, child.JTI, true)
+		assertRevoked(t, deps.Issuances, other.JTI, false)
+		got, err := deps.Issuances.GetByID(ctx, broker.ID)
+		if err != nil {
+			t.Fatalf("get broker row: %v", err)
+		}
+		if got == nil || got.RevokedAt != nil {
+			t.Errorf("broker issuance revoked: %+v", got)
+		}
+
+		n, err = deps.Issuances.RevokeBySubject(ctx, "u-sub")
+		if err != nil || n != 0 {
+			t.Errorf("second revoke: rows %d err %v, want 0 nil", n, err)
+		}
+	})
+
 	t.Run("Insert_RoundtripsLineage", func(t *testing.T) {
 		deps := newDeps(t)
 		ctx := context.Background()

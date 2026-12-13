@@ -12,6 +12,8 @@ One Go binary. AGPL-3.0. MCP Authorization spec **2026-07-28**, end-to-end.
 > **New in v0.2.0 — MCP Authorization 2026-07-28.** Client ID Metadata Documents on by default, RFC 9207 `iss` on every authorization response, Protected Resource Metadata served by the AS, `authorization_grant_profiles_supported` for Enterprise-Managed Authorization, `application_type` on registration — and DPoP, client credentials, token exchange and XAA enabled out of the box. Details and the breaking changes in the [changelog](CHANGELOG.md).
 >
 > **v0.2.4 is a security patch.** It closes an anonymous CPU-exhaustion denial of service through the DPoP header and token revocation (CVE-2026-116587). Upgrade, and read its [upgrade notes](CHANGELOG.md) first: request headers are capped at 32 KiB and DPoP proofs at 8 KiB, and IdP or OIDC JWKS keys AuthPlane cannot use, such as RSA keys over 4096 bits, are skipped with a warning.
+>
+> **v0.2.5 adds sign-in through Facebook and other plain OAuth 2.0 providers**, and Okta Cross App Access is now tested end to end. It also carries security fixes and updated dependencies. Read its [upgrade notes](CHANGELOG.md) before you upgrade.
 
 > **AI coding agents:** read [AGENTS.md](AGENTS.md) first — it has the deterministic workflow for adding Authplane to an existing MCP server, the SDK pins per stack, and the three byte-for-byte rules that cause >90% of `invalid_token` failures. If you're an agent operating from web docs (no clone), [llms.txt](llms.txt) is the same link map in the [llmstxt.org](https://llmstxt.org/) convention.
 
@@ -21,6 +23,8 @@ Building an MCP server is now a one-afternoon job. Securing it isn't. You need t
 
 - **Spec-compliant access tokens** for any MCP server in any language — discovery, scopes, audience binding, refresh rotation, in token formats your existing resource servers already understand.
 - **Federation to your existing IdP** — Google, Okta, Azure AD, Auth0, anyone OIDC-compliant. Authplane handles the OAuth side; you keep the access policy.
+- **Sign in with GitHub, Facebook or any plain OAuth 2.0 provider** — no OpenID Connect needed; GitHub and Facebook are tested live against real apps. See [Sign in with a plain OAuth 2.0 provider](docs/guides/federation/oauth2.md).
+- **Okta Cross App Access** — AI agents and apps that sign in with Okta get Authplane access tokens from Okta-issued ID-JAGs (Enterprise-Managed Authorization), tested end to end against a real Okta org. See [Cross App Access with Okta](docs/guides/federation/xaa-with-okta.md).
 - **Agent-to-agent delegation** — one agent calls another on a user's behalf, with every hop recorded as an act-claim chain in the issued token and the audit log.
 - **Upstream provider vaulting** — store GitHub / Google / Slack / Linear refresh tokens encrypted at rest and vend fresh access tokens via RFC 8693, with per-user / per-agent / per-resource consent enforced at every hop.
 - **DPoP proof-of-possession** — bind tokens to a client-held key so a leaked token can't be replayed from another machine.
@@ -86,7 +90,7 @@ Pick the language and the framework adapter that match the stack you're already 
 | **C#** | [authplane/cs-sdk](https://github.com/authplane/cs-sdk)<br>![License](https://img.shields.io/github/license/authplane/cs-sdk) | ✓ Official MCP C# SDK on ASP.NET Core (`Authplane.Mcp`) | [README](https://github.com/authplane/cs-sdk#readme) |
 | **Rust** | _ready to ship — see [ROADMAP.md](ROADMAP.md)_ | — | — |
 
-Working examples wired against authserver live under [`examples/`](examples/) — Python / TypeScript / Go, with four tiers each (basic MCP server, calling another resource, DPoP + per-tool scopes, MCP server fronting a Broker). Every example's `make verify` is exercised by `make docs-smoke` and the per-tier LOC budget is CI-enforced via `tools/loccount`.
+Working examples wired against authserver live under [`examples/`](examples/) — Python / TypeScript / Go, with four tiers each (basic MCP server, calling another resource, DPoP + per-tool scopes, MCP server fronting a Broker). Each runnable example's `make verify` is exercised by `make docs-smoke` (the tier-02 agents, which need the tier-01 server, and Go tier 03 are skipped; see each `.docssmoke-skip`), and the per-tier LOC budget is CI-enforced via `tools/loccount`.
 
 Integration walkthroughs: [Auth Client](docs/guides/integrate/sdk-auth-client.md) · [Resource Server](docs/guides/integrate/sdk-resource-server.md).
 
@@ -101,7 +105,7 @@ For advanced operations and deeper reference, the [`docs/`](docs/) tree is organ
 | **API Reference** | [HTTP API (all endpoints)](docs/reference/http-api.md) · [CLI](docs/reference/cli.md) · [Audit Events](docs/reference/audit-events.md) · [Metrics](docs/reference/metrics.md) |
 | **Security** | [Threat Model](docs/concepts/threat-model.md) · [Tokens and Claims](docs/concepts/tokens-and-claims.md) · [Key Rotation](docs/guides/operate/key-rotation.md) · [DPoP](docs/concepts/dpop-and-proof-of-possession.md) |
 | **Deployment** | [Docker Compose](docs/guides/deploy/docker-compose.md) · [systemd](docs/guides/deploy/systemd.md) · [Kubernetes](docs/guides/deploy/kubernetes.md) |
-| **Guides** | [Connect an MCP Server](docs/guides/integrate/connect-mcp-server.md) · [Admin CLI & API](docs/guides/operate/admin-cli.md) · [OIDC Federation](docs/guides/federation/oidc.md) · [Observability](docs/guides/deploy/observability-prometheus-otel.md) |
+| **Guides** | [Connect an MCP Server](docs/guides/integrate/connect-mcp-server.md) · [Admin CLI & API](docs/guides/operate/admin-cli.md) · [OIDC Federation](docs/guides/federation/oidc.md) · [GitHub / Facebook sign-in](docs/guides/federation/oauth2.md) · [Observability](docs/guides/deploy/observability-prometheus-otel.md) |
 | **Grant Types** | [Client Credentials](docs/guides/integrate/client-credentials-grant.md) · [Token Exchange](docs/guides/upstream-providers/token-exchange-grant.md) · [JWT Bearer / XAA](docs/guides/federation/jwt-bearer-grant.md) · [Enterprise-Managed Auth](docs/guides/federation/enterprise-managed-auth-xaa.md) |
 | **Architecture** | [Architecture Overview](docs/concepts/architecture.md) · [Authentication Flows](docs/reference/flows.md) · [RFC Compliance](docs/reference/compliance.md) |
 | **Full Index** | [Documentation Index](docs/README.md) |
@@ -129,7 +133,7 @@ Authplane implements the MCP Authorization specification (2026-07-28) and the OA
 
 ## Roadmap
 
-What is coming after `v0.2.0`, staged by how far along it is: [ROADMAP.md](ROADMAP.md).
+What is coming after `v0.2.5`, staged by how far along it is: [ROADMAP.md](ROADMAP.md).
 
 ## A note on `dcr.mode`
 

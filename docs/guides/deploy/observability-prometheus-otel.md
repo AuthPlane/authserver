@@ -105,7 +105,7 @@ Names come straight from `internal/observability/metrics.go`. The prefix is curr
 | Metric | Why |
 | --- | --- |
 | `authserver_token_issuance_duration_seconds{grant_type}` | Per-grant p99 latency. |
-| `authserver_http_request_duration_seconds{method,path,status}` | Full HTTP-surface SLO. |
+| `authserver_http_request_duration_seconds{http_method,http_route,http_status_code}` | Full HTTP-surface SLO. |
 | `authserver_db_operation_duration_seconds{operation,store}` | Backstop for DB-bound regressions. |
 | `authserver_cimd_fetch_duration_seconds` | Upstream CIMD-document health. |
 | `authserver_introspection_duration_seconds` | `/oauth/introspect` latency — used by resource servers. |
@@ -114,8 +114,7 @@ Names come straight from `internal/observability/metrics.go`. The prefix is curr
 
 | Metric | Why |
 | --- | --- |
-| `authserver_active_clients` | Drift detection on registered clients. |
-| `authserver_active_token_families` | Outstanding token-family count. No purge target trims families today, so it grows with every authorization-code exchange. |
+| _(none recorded yet)_ | `authserver_active_clients` and `authserver_active_token_families` are registered but not recorded yet (always 0 or absent from `/metrics`); use `GET /admin/stats` for client and token counts. |
 
 The exhaustive list lives in [`docs/reference/metrics.md`](../../reference/metrics.md), generated from `internal/observability/metrics.go` (the source-of-truth on conflicts).
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/authplane/authserver/api/shared"
 	"github.com/authplane/authserver/internal/domain"
@@ -32,7 +33,7 @@ func (h *handler) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	userID, ok := shared.UserIDFromContext(r.Context())
 	if !ok || userID == "" {
-		shared.RedirectInternal(w, r, h.urls, "/login?next="+r.URL.RequestURI(), http.StatusFound, h.obs.Logger)
+		shared.RedirectInternal(w, r, h.urls, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound, h.obs.Logger)
 		return
 	}
 

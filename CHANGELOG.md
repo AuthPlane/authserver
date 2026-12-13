@@ -4,6 +4,420 @@ All notable, user-facing changes to authserver are documented here —
 operator-impact and wire-shape changes only. The format follows
 [Keep a Changelog](https://keepachangelog.com/); dates are ISO 8601.
 
+## [0.2.5] — 2026-12-10
+
+Security release. It fixes the JWT bearer grant (`urn:ietf:params:oauth:grant-type:jwt-bearer`)
+so that an XAA policy can no longer widen a token past the client's
+registered scope and the assertion's scope, and it seals the upstream
+sign-in `state` so a callback URL no longer exposes the PKCE verifier. It
+also adds sign-in through Facebook and other plain OAuth 2.0 providers
+(`oidc.protocol: oauth2`), an identity provider on a private or
+in-cluster address (`oidc.allow_private_addresses`) and Broker providers
+on a private network (`connect.allow_private_addresses`), and the server now
+refuses to start when the upstream identity provider changed on a database
+with federated users. It
+brings in security fixes from the 0.3.0 line (user and client deletion
+revoke every token, introspection is not cacheable, the Admin API bounds
+request time, the admin console's script policy is hash-only, and more), the
+fixes from a full review of the release (public clients' refresh tokens are
+bound to their DPoP key, admin changes to cross-app access are audited, and
+more), and every dependency at its latest release. New config keys under
+`oidc:`, `connect.allow_private_addresses` and `admin.idle_timeout`, one new command (`authserver oidc rebind`)
+and ten new audit actions; no schema migrations or metric names.
+
+### Added
+
+- **Tested with Okta Cross App Access.** Authplane redeems ID-JAGs issued by
+  a real Okta org (Enterprise-Managed Authorization) with the JWT bearer
+  grant, and refuses replays, a mismatched client and tampered signatures;
+  checked on SQLite and PostgreSQL. The Okta guide
+  (`docs/guides/federation/xaa-with-okta.md`) now walks through the tested
+  Okta setup instead of the `xaa.dev` playground, and
+  `demo/okta-xaa-live/` runs the same check against your own Okta org. No
+  server change.
+
+- **Sign in with Facebook, or any plain OAuth 2.0 provider.** Upstream
+  login used to accept only OpenID Connect providers. With
+  `oidc.protocol: oauth2` it works with a provider that has no discovery
+  document or ID token: Authplane redirects to `oidc.authorization_endpoint`
+  with PKCE S256, exchanges the code at `oidc.token_endpoint`, and reads the
+  user from the JSON `oidc.userinfo_endpoint` with the access token, which it
+  then drops. `oidc.claims.subject`, `oidc.claims.email` and
+  `oidc.claims.name` name the members to read (the subject may not be one
+  the user can edit), `oidc.token_endpoint_auth_method` selects
+  `client_secret_basic` (default; under `oauth2` the id and secret are
+  form-urlencoded first, as RFC 6749 section 2.3.1 requires) or
+  `client_secret_post`, and
+  `oidc.userinfo_appsecret_proof` sends Facebook's `appsecret_proof`. Users
+  are provisioned and found again by that subject, never linked by email.
+  See the new Facebook recipe in `docs/guides/federation/facebook.md`.
+- **Sign in with GitHub, tested live.** The plain OAuth 2.0 sign-in has a
+  generic guide (`docs/guides/federation/oauth2.md`) with a page per
+  provider: Facebook and GitHub (`docs/guides/federation/github.md`). GitHub
+  sign-in was tested against a real GitHub OAuth app, including that GitHub
+  refuses a code sent with the wrong PKCE verifier. No server change.
+
+- **Startup refuses an upstream identity provider switch.** Only one upstream
+  is supported and federated users are keyed by its subject, so pointing a
+  database at another upstream would lock its users out or sign a new user
+  in to someone else's account. The server records the upstream on first
+  start and refuses to start when `oidc:` names a different one (another
+  issuer; under `oauth2`, another userinfo host or `client_id`) while
+  federated users exist. `authserver oidc rebind --confirm` binds the
+  database to the configured upstream when it is the same provider under a
+  new address.
+- **Sign in through an identity provider on a private network.** Every
+  request to the upstream identity provider goes through the server's
+  outbound address guard, so an IdP on the same host, in a docker-compose
+  network or inside the cluster (Keycloak, Dex, Authentik on a ClusterIP)
+  was refused and `serve` stopped at startup with
+  `ssrf: blocked connection to private IP`. The new
+  `oidc.allow_private_addresses` setting (env
+  `AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES`, Helm
+  `config.oidc.allow_private_addresses`, default `false`) lets those requests
+  reach loopback, RFC 1918 and other private addresses, and with
+  `oidc.protocol: oauth2` lets the three configured endpoints name one.
+  Link-local addresses, where the cloud metadata endpoint lives, stay
+  blocked. The issuer must still use `https://` unless its host is
+  `localhost`; the setting relaxes addresses, not the scheme. It is allowed
+  with a production `server.issuer`, and `serve` logs a warning while it is
+  on. Without it, an `oidc.issuer` on `localhost` or a
+  private IP is refused at config validation and a name that resolves to a
+  private address fails at startup; both errors name the setting. See
+  `docs/guides/deploy/hardened-deployment.md`.
+- **Connect a Broker provider on a private network.** The server's calls to
+  a Broker provider (code exchange on the connect callback, refresh on vend,
+  revoke) refused any provider on loopback or a private address, so a service
+  the company hosts itself (GitLab, Jira Data Center, an internal OAuth
+  server) could not be connected: the connect callback failed with
+  `oauth: URL points to a non-routable address`. The new
+  `connect.allow_private_addresses` setting (env
+  `AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES`, Helm
+  `config.connect.allow_private_addresses`, default `false`) lets those calls
+  reach loopback, RFC 1918 and other private addresses, for the `oauth` and
+  `service_account` protocols. Link-local addresses, where the cloud metadata
+  endpoint lives, stay blocked under it, and a provider URL on a link-local
+  address now fails with its own message. It is allowed with a production
+  `server.issuer`, and `serve` logs a warning while it is on. Provider URLs
+  are set through the Admin API, so while it is on an Admin API key holder can
+  make the server send token and revoke requests to an internal service; keep
+  it off unless a provider needs it. A refused provider call now names the
+  setting, and failed upstream revokes are logged. See `docs/guides/deploy/hardened-deployment.md`.
+- **Fewer metadata routes through the outbound address filter.** With
+  `oidc.allow_private_addresses` or `connect.allow_private_addresses` on,
+  Oracle Cloud's legacy metadata address `192.0.0.192` is refused like
+  link-local addresses. With or without those settings, the filter now judges
+  the IPv4 address a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address
+  carries, and refuses the local-use NAT64 (`64:ff9b:1::/48`) and Teredo
+  (`2001::/32`) ranges, which can carry a private or metadata address it
+  cannot see.
+
+### Security
+
+- **A blank `scope` on the JWT bearer grant no longer widens the token.**
+  When the identity provider had an XAA policy that lists scopes, a token
+  request whose `scope` parameter was made only of whitespace (for example
+  `scope=%20`) was read as "no scope requested", and the policy's whole
+  scope list was issued, including scopes the client is not registered for
+  and the assertion does not carry. A client holding a valid assertion could
+  use this to get scopes it was never granted. A blank `scope` now counts as
+  omitted, and the policy's result is held to the client and assertion
+  scopes. Deployments with
+  no XAA policy, or whose policies all leave `scopes` empty, were not
+  affected.
+
+- **Upstream sign-in no longer exposes the PKCE verifier in URLs.** The
+  `state` that `/oidc/start` sends to the identity provider carried the
+  PKCE verifier and the browser-binding value in readable form, protected
+  only against change. Anyone who saw a callback URL (browser history,
+  proxy or IdP logs, a `Referer`) could rebuild the binding cookie and
+  replay the sign-in while the state was fresh. The state is now sealed
+  with AES-256-GCM under a key derived from the state key, and the binding
+  cookie is `__Host-authserver_oidc_state` with `Path=/` whenever the
+  session cookie is `Secure`, so a sibling subdomain cannot plant or shadow
+  it; a callback with two state cookies is refused. `redirect` on
+  `/oidc/start` is now limited to 944 bytes (400 above that). The fix takes
+  effect once no server of an older version answers `/oidc/callback`; a
+  sign-in in flight during the upgrade fails once and can be retried.
+
+- **A keyless admin port no longer listens on every interface.** With no
+  `admin.api_key` and a localhost issuer, the admin server listened on
+  `:9001`, so anyone on the same network could fetch `/metrics` and the
+  console's static files (every admin API call was still refused with
+  `401`). It now listens on `127.0.0.1` when `admin.address` leaves the host
+  out, and logs a warning that says so. An address with a host is used as
+  written; `0.0.0.0:9001` still listens everywhere, with a warning.
+
+- **Deleting a user, or forcing them out, revokes their tokens where every
+  server sees it.** `user delete --force` revoked the user's refresh
+  families but not their access tokens, which introspection kept answering
+  for from each server's 60-second user cache, so a deletion made with the
+  CLI left them active for up to a minute. Deletion and `user force-logout`
+  (CLI and admin API) now revoke the user's refresh families, then denylist
+  every access token tracked for any family of the user, whatever its
+  status (force-logout covered only active families, and stopped at 500),
+  then revoke the user's Mint issuances with every token exchanged from
+  them. Each step is safe to repeat, and a store failure fails the command,
+  where force-logout used to log a warning and report success with tokens
+  still live. On PostgreSQL the user row is locked before the delete, so no
+  refresh family can be created between the check and the delete.
+
+- **Force-deleting a client denylists its access tokens.** `DELETE
+  /admin/clients/{id}?force=true` revoked the client's refresh-token
+  families but left the access tokens they had issued valid until expiry.
+  Deleting a client now denylists the access tokens of all its families and
+  marks their issuance rows revoked before the client goes. Revoking a
+  token or a family also marks its issuance rows, in the same transaction,
+  so the Admin UI no longer lists revoked tokens as active.
+
+- **jwt-bearer: a subject-mapping store failure is a server error.** When
+  the subject-mapping store could not be read, `auto_map` issued a token
+  for the federated `<iss>:<sub>` instead of the mapped local user (so
+  revoking that user's tokens missed it), and `strict` refused the grant as
+  if no mapping existed. Both modes now answer `server_error` (500), and
+  the failure is no longer audited as `jwt_bearer.denied`.
+
+- **A Broker scope with no `upstream` mapping is checked against the
+  user's grant.** The vend-time check against the user's upstream grant
+  skipped such a scope, so a request for it reached the upstream even when
+  the user never granted it. It now gets `consent_required`. An upstream
+  that leaves `scope` out of its token response at connect now has the
+  requested scopes recorded on the grant.
+
+- **Introspection responses are no longer cacheable.** `POST
+  /oauth/introspect` now sends `Cache-Control: no-store` and `Pragma:
+  no-cache`.
+
+- **Admin console script policy is hash-only.** The console's `script-src`
+  allows its inline scripts by SHA-256 hash. The pattern that found them
+  never matched, so every release so far served `script-src 'self'
+  'unsafe-inline'`.
+
+- **An audit event is no longer lost when the client disconnects, and the
+  Admin API bounds a request's time.** The audit write used the request's
+  context, so a client that closed its connection could keep the event,
+  including a refusal of its own request, out of the table; it now ignores
+  the caller's cancellation, bounded by five seconds. An Admin API request,
+  body included, must arrive within 30 seconds, and an authenticated
+  request that changes state runs for at most one minute on a context the
+  client cannot cancel, so a change can no longer commit while its audit
+  row is skipped.
+
+- **Public clients' refresh tokens are bound to their DPoP key.** A refresh
+  token obtained with a DPoP proof could be refreshed with no proof, getting
+  a Bearer token, or with another key, so a stolen refresh token was usable
+  without the client's key. A refresh token issued to a public client (no
+  client secret) with a DPoP proof is now bound to that key, as RFC 9449
+  section 5 requires: a refresh with no proof or another key's proof is
+  refused with `invalid_dpop_proof`, without spending the token, and the
+  rotated token stays bound. Confidential clients' refresh tokens are
+  constrained by client authentication and are unchanged.
+
+- **A rejected DPoP proof no longer ends the session on refresh.** The
+  refresh token was spent before the proof was checked, so a refused proof
+  (including the `use_dpop_nonce` challenge, which the client is meant to
+  answer by retrying) made the correct retry look like reuse, and the whole
+  token family was revoked. The proof is now checked first.
+
+- **Self-exchange no longer moves a token to another resource without
+  consent.** With `token_exchange.allow_self_exchange: true` (default
+  `false`), a client could exchange a user's token for one resource for a
+  token for another resource the user never consented to. A subject token
+  bound to another resource now goes through the consent check.
+
+- **The server's own Vault credentials can no longer be named as a Broker
+  client secret.** `AUTHPLANE_VAULT_TOKEN`, `AUTHPLANE_VAULT_APPROLE_SECRET_ID`
+  and the server's other Vault settings matched the `AUTHPLANE_VAULT_*`
+  pattern for Broker `client_secret_ref`, so a holder of the admin key could
+  have the server send its Vault token to a token endpoint of their choice.
+  They are now refused.
+
+- **One Admin API request can no longer exhaust the server's memory.** The
+  client and token lists accepted any `limit` and sized memory from it, so a
+  single request with a huge value ended the process. `limit` above 500 or a
+  negative `offset` is now `400`.
+
+- **Admin changes to cross-app access are audited.** Registering, changing
+  or deleting a trusted identity provider, an XAA policy or a subject
+  mapping, which decide who can get tokens through the JWT bearer grant,
+  left no audit row, and neither did reactivating a client or re-enabling a
+  user. They now record `xaa.idp_registered`, `xaa.idp_updated`,
+  `xaa.idp_deleted`, `xaa.policy_created`, `xaa.policy_updated`,
+  `xaa.policy_deleted`, `xaa.mapping_created`, `xaa.mapping_deleted`,
+  `client.reactivated` and `user.enabled`.
+
+### Changed
+
+- **Built with Go 1.27.5.** Every Go module is at its latest release,
+  including the SQLite driver 1.64.0, `golang.org/x/crypto` 0.61.0,
+  `golang.org/x/net` 0.64.0, gRPC 1.85.1 and OpenTelemetry 1.48.0. The image
+  runs on `gcr.io/distroless/static-debian13`, pinned by digest. The admin
+  console builds with TypeScript 7 and Vite 8.4 (`npm audit` reports
+  nothing), and the Go examples use the MCP Go SDK
+  1.9.1. `modernc.org/libc` stays at v1.80.1, the version the SQLite driver
+  requires. The TypeScript examples use the MCP TypeScript SDK 1.32.2, Express 5,
+  zod 4.6.7 and fastmcp 4.30.16 on Node.js 26 images, and the Python DPoP example uses `cryptography`
+  50, all clearing known advisories in the earlier pins.
+
+- **Helm chart 0.4.5.** The Admin API port has its own Service,
+  `<release>-admin`, which is always `ClusterIP`, so a `LoadBalancer` or
+  `NodePort` `service.type` no longer publishes it. `oidc.include_groups_scope`
+  defaults to `true`, as on the server (the scope is requested only when the
+  provider lists it). New values: `terminationGracePeriodSeconds` and
+  `waitImage`; pods run with the `RuntimeDefault` seccomp profile. The dev
+  PostgreSQL subchart pulls from `bitnamilegacy`, because Bitnami removed the
+  pinned image from `bitnami/postgresql`. Rendering fails when
+  `config.server.address` or `config.admin.address` leaves port 9000 or 9001.
+  The wait-for-postgres init container is skipped when only a DSN Secret is
+  given.
+
+### Fixed
+
+- **A DCR mode change reaches every server.** `PATCH /admin/settings/dcr`
+  changed the mode only on the server that handled it, so closing
+  registration (`admin_only`) during an incident left it open on the other
+  replicas until restarted, and `authserver admin dcr set` reached no
+  running server. Every server with the admin API enabled now reads the
+  persisted mode at most 5 seconds old; with none persisted, `dcr.mode`
+  applies. A metadata-URL (CIMD) client whose document was still being
+  fetched when registration closed is refused too.
+
+- **`/oauth/revoke` answers 503, not 401 `invalid_client`, when the client
+  store cannot be read.** An unknown client is still `invalid_client`.
+
+- **A whitespace-only `scope` at `/oauth/authorize` is treated as
+  omitted**, as on the token endpoint, instead of reaching a consent screen
+  with nothing to approve.
+
+- **Signing in from `/connect` returns to the connect flow.** A signed-out
+  user was sent to `/login?next=`, which the login page ignores, so after
+  signing in they did not come back. It now uses `redirect`.
+
+- **Browser clients can read `DPoP-Nonce`.** Cross-origin responses now
+  expose `DPoP-Nonce`, `WWW-Authenticate` and `Retry-After`, so a browser
+  client can answer the DPoP nonce challenge.
+
+- **Vault data encryption with AppRole works.**
+  `data_encryption.vault_transit_encrypt.auth_method: approle`, which the
+  Helm chart sets, was ignored and startup failed for want of a token. The
+  server now logs in with the role and secret ids from the named variables.
+
+- **The Helm chart passes the Vault credential for data encryption.**
+  With `vault.dataEncryption.enabled`, the chart told the server which
+  variables hold the Vault token or AppRole ids but never set them, so the
+  server could not start. It now fills them from
+  `vault.dataEncryption.existingSecret` (keys `vault-token`, or
+  `vault-approle-role-id` and `vault-approle-secret-id`) or from inline dev
+  values. The AppRole variable names now default to `VAULT_ENC_ROLE_ID` and
+  `VAULT_ENC_SECRET_ID`. If you passed the credential through `extraEnv`,
+  drop that entry when you set `existingSecret`. The Helm guide now creates
+  its Secrets in the namespace it installs into.
+
+- **A panic inside a database transaction no longer stalls the server.**
+  The transaction was left open; on SQLite every later request then waited
+  until a restart. It is now rolled back.
+
+- **Refresh-token reuse revocation completes when the caller disconnects.**
+  A replayer who dropped the connection right after presenting a spent
+  refresh token could cancel the revocation of its family.
+
+- **Documentation corrected.** Seven metrics that are registered but not
+  recorded yet are marked as such. Among others: client credentials, DPoP and
+  token exchange are on by default (several guides said off); every `xaa.*`
+  key has an `AUTHPLANE_XAA_*` variable; `/metrics` is on the admin port;
+  `authserver admin user delete` takes `--id`; XAA tokens carry an `act`
+  claim; the OpenAPI files carry the release version. A stored metadata-URL
+  (CIMD) client is not fetched again after registration; the compliance
+  reference now says so and how to pick up a changed document.
+
+- **Guides, references and examples checked again end to end.** Commands that
+  failed as written now work: the Helm production values, the purge CronJob,
+  the fronting and broker examples, `admin` CLI calls inside the example
+  containers (which now pass `--config`), and the audit export dates. Wrong
+  defaults are corrected (`max_chain_depth` 5, DPoP `proof_lifetime` 60s),
+  and the 0.2.5 additions (Facebook sign-in, `oidc rebind`, the admin bind
+  address, the new audit actions) are described where they apply. Example
+  connector secret refs use `CONNECTOR_*` names, as 0.2.5 requires.
+
+### Upgrade notes
+
+The checks to do before rolling 0.2.5 out are in [Upgrading to 0.2.5](docs/guides/deploy/upgrading-to-0.2.5.md).
+
+- **Building from source needs Go 1.27.5 or later** (`go.mod`).
+
+- **Helm: the Admin API has its own Service.** Port-forwards and scrape
+  configs that reach port 9001 through the main Service must use
+  `svc/<release>-admin` (for example
+  `kubectl port-forward svc/authplane-admin 9001:9001`). `adminIngress` and
+  the ServiceMonitor move by themselves. If you rely on Helm OIDC sign-in
+  without the `groups` scope, set `config.oidc.include_groups_scope: false`.
+
+- **A blank `scope` behaves like an omitted one.** A jwt-bearer client that
+  sent a whitespace-only `scope` and relied on getting the policy's scope
+  list now gets the client and assertion scopes instead, and the request is
+  refused with `403 access_denied` when no enabled policy's `scopes`
+  covers those. Send an explicit `scope` within the policy, as for an
+  omitted scope. Without an XAA policy, or with one that lists no `scopes`,
+  a blank `scope` used to get a token with no scope and now gets the client
+  and assertion scopes, as an omitted one does. Clients that send a real
+  scope or omit it are unaffected.
+- **The upstream is recorded on first start.** An upgraded server records
+  its configured upstream on its first start with OIDC on. Change `oidc:` to
+  another provider later only on a database without federated users, or see
+  "Changing the upstream provider" in the OIDC federation guide.
+- **A keyless dev admin port is on loopback.** If you run with a localhost
+  issuer, no `admin.api_key` and the default `admin.address`, the admin port
+  is now reachable only from the same machine. In a container or a pod that
+  means only from inside it, so a published admin port stops answering. To
+  reach it from elsewhere, set `admin.api_key` (recommended), or set
+  `admin.address: "0.0.0.0:9001"`.
+
+- **Sign-ins in flight during the upgrade fail once.** The sign-in state
+  and its cookie changed (`__Host-authserver_oidc_state`, `Path=/`, when the
+  session cookie is `Secure`); a sign-in started on an older server and
+  finished on 0.2.5 fails once and can be retried. A `redirect` on
+  `/oidc/start` longer than 944 bytes is now refused with `400`.
+
+- **Broker grants without recorded scopes.** A Broker scope with no
+  `upstream` mapping is now checked against the user's upstream grant. A
+  grant made on an earlier version with a provider that left `scope` out of
+  its token response has no scopes recorded, so a vend that asks for such a
+  scope answers `consent_required` until the user connects again. New
+  connects record the requested scopes.
+
+- **DPoP-bound refresh for public clients.** A public client that gets its
+  refresh token with a DPoP proof must sign every refresh with the same key;
+  keep the key for as long as the refresh token. Refresh tokens issued
+  before the upgrade, or without a proof, keep working as before. Turning
+  `dpop.enabled` off later makes bound refresh tokens unusable; those
+  clients sign in again.
+
+- **Admin list limits.** `GET /admin/clients`, `/admin/tokens` and
+  `/admin/users/{id}/tokens` refuse `limit` above 500 with `400`; page with
+  `offset`.
+
+- **Admin API time limits.** A request body must arrive within 30 seconds,
+  and an idle keep-alive connection to the Admin API is closed after
+  `admin.idle_timeout` (`AUTHPLANE_ADMIN_IDLE_TIMEOUT`, default 120
+  seconds; before, it stayed open indefinitely). Behind a proxy that reuses
+  idle connections longer, such as Envoy, Istio or a Google Cloud load
+  balancer, raise it above the proxy's window.
+
+- **A persisted DCR mode wins on admin-API servers.** On servers with the
+  admin API enabled, a mode set through the admin API or `authserver admin
+  dcr set` takes precedence over `dcr.mode` at all times, not only at
+  startup; the server logs it at startup when the two differ. An unreadable
+  settings store now refuses registrations. A change made with `authserver
+  admin dcr set` is not audited; use the admin API for an audited change.
+
+- **Force-logout and user deletion fail loudly.** A store failure while
+  revoking a user's tokens now fails the command instead of logging a
+  warning. A user deleted without `--force` also has their issuances and
+  tracked access tokens revoked. The audit detail of `user.force_logout`
+  and `user.deleted` adds `revoked=N issuances=N`; a forced delete that
+  revoked the tokens but failed to delete the user is recorded as
+  `user.force_logout` with `delete=failed`.
+
 ## [0.2.4] — 2026-11-17
 
 Security release. It closes a denial of service in which one anonymous

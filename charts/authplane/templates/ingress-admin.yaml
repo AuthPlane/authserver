@@ -33,7 +33,7 @@ spec:
             pathType: {{ .pathType }}
             backend:
               service:
-                name: {{ include "authplane.fullname" $ }}
+                name: {{ include "authplane.fullname" $ }}-admin
                 port:
                   name: admin
           {{- end }}

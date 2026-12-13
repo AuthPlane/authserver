@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://authplane.ai/testdata/schema/graph-user.schema.json",
+  "title": "Facebook Graph API User node, the subset AuthPlane reads (GET /me?fields=id,name,email)",
+  "$comment": "Project-maintained. Recorded 2026-12-02 against Graph v21.0 documentation for the User node (id is a numeric string, app-scoped; email may be absent). Refresh before the pinned Graph version retires.",
+  "type": "object",
+  "required": ["id"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[0-9]+$"},
+    "name": {"type": "string"},
+    "email": {"type": "string"}
+  }
+}

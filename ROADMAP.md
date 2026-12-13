@@ -1,9 +1,9 @@
 # Roadmap
 
-What is coming to Authplane after `v0.2.1`, by how far along it is. No dates:
+What is coming to Authplane after `v0.2.5`, by how far along it is. No dates:
 an item moves up the stages as it gets closer to a release, and the
 [CHANGELOG](CHANGELOG.md) records what shipped. Reviewed at every release —
-last reviewed at `v0.2.1` (2026-09-21).
+last reviewed at `v0.2.5` (2026-12-10).
 
 ## Stages
 

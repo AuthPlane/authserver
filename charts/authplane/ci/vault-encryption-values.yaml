@@ -1,0 +1,31 @@
+# Vault Transit data encryption with AppRole from an existing Secret, and
+# Vault signing with an inline dev token. Exercises the credential wiring.
+replicaCount: 1
+
+config:
+  server:
+    issuer: https://auth.example.com
+  storage:
+    driver: postgres
+
+externalDatabase:
+  host: postgres.example.svc
+  existingSecret: authplane-db
+  existingSecretKey: dsn
+
+secrets:
+  existingSecret: authplane-secrets
+
+vault:
+  signing:
+    enabled: true
+    address: https://vault.example.svc:8200
+    auth:
+      method: token
+      token: ci-dev-token
+  dataEncryption:
+    enabled: true
+    address: https://vault.example.svc:8200
+    auth:
+      method: approle
+    existingSecret: vault-encrypt-creds

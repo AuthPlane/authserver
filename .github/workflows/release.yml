@@ -65,7 +65,7 @@ jobs:
             echo
             cat /tmp/section.md
             if [ -n "$PREV" ]; then
-              echo "**Full Changelog**: https://github.com/authplane/authserver/compare/${PREV}...${GITHUB_REF_NAME}"
+              echo "**Full Changelog**: https://github.com/AuthPlane/authserver/compare/${PREV}...${GITHUB_REF_NAME}"
             fi
           } > /tmp/body.md
           gh release edit "$GITHUB_REF_NAME" --notes-file /tmp/body.md

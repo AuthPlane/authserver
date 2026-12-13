@@ -26,7 +26,7 @@ The Helm chart at [`charts/authplane/`](../../../charts/authplane/) is the produ
 From source (recommended while iterating):
 
 ```bash
-git clone https://github.com/authplane/authserver.git
+git clone https://github.com/AuthPlane/authserver.git
 cd authserver
 helm dependency update charts/authplane
 ```
@@ -35,18 +35,27 @@ From OCI:
 
 ```bash
 helm install authplane oci://ghcr.io/authplane/charts/authplane \
-  --version 0.4.4 -f values-production.yaml
+  --version 0.4.5 -f values-production.yaml
 ```
 
 ### 2. Pre-create the secrets (production)
 
 Auto-generated `secrets.*` values **rotate on every `helm upgrade`** — never use them outside dev. Mint once and reference:
 
+The secrets must live in the namespace you install into (`authplane` below):
+
 ```bash
-kubectl create secret generic authplane-secrets \
+kubectl create namespace authplane
+
+kubectl -n authplane create secret generic authplane-secrets \
   --from-literal=session-secret=$(openssl rand -hex 32) \
   --from-literal=admin-api-key=$(openssl rand -hex 32)
+
+kubectl -n authplane create secret generic authplane-aes \
+  --from-literal=aes-master-key=$(openssl rand -hex 32)
 ```
+
+Back up the AES key separately: without it the signing keys stored in Postgres cannot be decrypted.
 
 Both keys are validated at boot — `admin-api-key` < 16 chars or in the default blocklist (`changeme`, `dev-admin-key`, …) is rejected. See [Configuration → Secrets](configuration.md#secrets-you-must-mint).
 
@@ -75,6 +84,8 @@ config:
     key_store: postgres_key              # multi-replica safe; needs data_encryption
   data_encryption:
     driver: aes_master
+    aes_master:
+      key_env: AUTHPLANE_DATA_ENC_KEY          # name of the env var the chart injects from key aes-master-key
   session:
     secure: true
     same_site: lax
@@ -96,6 +107,8 @@ externalDatabase:
 
 secrets:
   existingSecret: authplane-secrets       # contains session-secret + admin-api-key
+  dataEncryption:
+    existingSecret: authplane-aes         # key: aes-master-key
 
 resources:
   requests: { cpu: 100m, memory: 128Mi }
@@ -147,14 +160,16 @@ adminIngress:
 Pre-create the Postgres-DSN secret:
 
 ```bash
-kubectl create secret generic authplane-db \
+kubectl -n authplane create secret generic authplane-db \
   --from-literal=dsn="postgres://authplane:$PASS@postgres.prod.svc:5432/authplane?sslmode=require"
 ```
 
 ### 4. Install
 
 ```bash
-helm install authplane charts/authplane -f values-production.yaml --create-namespace -n authplane
+helm install authplane oci://ghcr.io/authplane/charts/authplane --version 0.4.5 \
+  -f values-production.yaml -n authplane
+# or, from a clone: helm install authplane charts/authplane -f values-production.yaml -n authplane
 kubectl -n authplane rollout status deploy/authplane --timeout=120s
 ```
 
@@ -192,10 +207,28 @@ vault:
     keyName: authserver-signing
     auth:
       method: approle
-      existingSecret: vault-signing-creds   # keys: vault-approle-role-id, vault-approle-secret-id
+    existingSecret: vault-signing-creds     # keys: vault-approle-role-id, vault-approle-secret-id
 ```
 
 Vault is not vendored — bring your own. For setup, see [HashiCorp Vault Transit](hashicorp-vault-transit.md).
+
+### Vault Transit data encryption
+
+`vault.dataEncryption` encrypts data at rest (the `vault_transit_encrypt` driver) instead of `aes_master`. Put the credential in a Secret in the release namespace and name it:
+
+```yaml
+vault:
+  dataEncryption:
+    enabled: true
+    address: https://vault.vault.svc:8200
+    mountPath: transit
+    keyName: authserver-encrypt
+    auth:
+      method: approle                       # or token
+    existingSecret: vault-encrypt-creds     # keys: vault-token, or vault-approle-role-id + vault-approle-secret-id
+```
+
+The chart reads the credential from that Secret into the variables named by `auth.tokenEnv` (default `VAULT_TOKEN`) or `auth.approle.roleIdEnv` / `auth.approle.secretIdEnv`, and tells the server their names. AppRole for data encryption needs chart 0.4.5 / authserver 0.2.5 or later. With neither `existingSecret` nor an inline dev credential (`auth.token`, `auth.approle.roleId` / `secretId`), the chart sets no credential and you supply it through `extraEnv`.
 
 ## OIDC federation (Google / Okta / Dex)
 
@@ -205,20 +238,37 @@ config:
     enabled: true
     issuer: https://accounts.google.com
     client_id: "YOUR_CLIENT_ID"
-    client_secret_ref: CONNECTOR_OIDC_CLIENT_SECRET   # secret injected via extraEnv
+    redirect_uri: https://auth.example.com/oidc/callback
+    client_secret_ref: CONNECTOR_OIDC_CLIENT_SECRET   # name of the env var injected via extraEnv
 
 extraEnv:
-  - name: AUTHPLANE_OIDC_CLIENT_SECRET
+  - name: CONNECTOR_OIDC_CLIENT_SECRET
     valueFrom: { secretKeyRef: { name: oidc-creds, key: client-secret } }
 ```
 
 Required-when rules: `oidc.issuer`, `oidc.client_id`, `oidc.client_secret`, and `oidc.redirect_uri` must all be HTTPS in production. Verified against [`docs/reference/configuration.md#config-oidc`](../../reference/configuration.md#config-oidc).
 
+## Other values worth knowing
+
+| Value | What it does |
+| --- | --- |
+| `secrets.connectStateSecret` | Secret for the Broker's connect flow state; needed for any Broker resource (or the `connect-state-secret` key in `secrets.existingSecret`). |
+| `existingConfigSecret` | Use your own Secret holding the whole `config.yaml`; the chart then renders no config and checks less (see Runbook). |
+| `networkPolicy.egress` | Egress rules when `networkPolicy.enabled`: allow Postgres, your IdP, Vault and DNS. |
+| `serviceAccount.projectedToken` | Mount a projected service-account token (for example for cloud workload identity). |
+| `serviceMonitor.labels` | Labels your Prometheus Operator selects on (often `release: <prometheus release>`). `serviceMonitor.path` must equal `config.observability.metrics.path`. |
+| `terminationGracePeriodSeconds` | Drain time on shutdown; see below. |
+| `waitImage` | Image for the wait-for-postgres init container and `helm test`; point it at a mirror in air-gapped clusters. |
+| `extraEnv`, `extraObjects` | Extra environment variables for the server, and extra manifests rendered with the release. |
+| `config.resources`, `config.broker_providers`, `config.connect` | Resource servers, Broker providers and the connect flow; see [Configuration](../../reference/configuration.md). |
+
+The admin port has its own Service, `authplane-admin`, which is always `ClusterIP`. `service.type` applies to the public Service only.
+
 ## Scaling and shutdown
 
 - **Stateless on Postgres** — scale horizontally with HPA, once signing keys are shared: `config.signing.key_store: postgres_key` or Vault Transit. The default keyfile store is single-instance: the chart refuses to render it in an emptyDir with `replicaCount > 1` or `autoscaling.enabled`, and warns when it is on a persistent volume with more than one replica. `persistence.enabled` only keeps a single instance's key across restarts. Tune `config.storage.postgres.max_conns × replicas` against your Postgres connection limit (RDS / Cloud SQL caps are easy to hit).
 - **Sessions are signed cookies** — no affinity needed.
-- **`terminationGracePeriodSeconds`** — Helm inherits the cluster default (30 s). If you raise `config.server.shutdown_wait` above that, patch the Deployment via a post-render kustomize overlay; otherwise kubelet SIGKILLs the pod mid-drain. See [systemd → SIGTERM](systemd.md#graceful-shutdown).
+- **`terminationGracePeriodSeconds`** — empty by default, so the cluster default (30 s) applies. If you raise `config.server.shutdown_wait` above that, set `terminationGracePeriodSeconds` to `shutdown_wait` plus your load balancer's drain time; otherwise kubelet SIGKILLs the pod mid-drain. See [systemd → SIGTERM](systemd.md#graceful-shutdown).
 
 ## Runbook
 
@@ -233,9 +283,9 @@ Required-when rules: `oidc.issuer`, `oidc.client_id`, `oidc.client_secret`, and 
 | --- | --- | --- |
 | Pods stuck `Init:0/1` | Init container can't reach Postgres | Check `externalDatabase.host`, NetworkPolicy egress, DSN secret. `kubectl describe pod` shows DNS / TCP errors. |
 | `helm upgrade` rotates secrets unexpectedly | Inline `secrets.sessionSecret` / `secrets.adminApiKey` regenerate each upgrade | Switch to `secrets.existingSecret: authplane-secrets`. |
-| New replicas miss key rotations | Single-PVC `keyfile` store with `ReadWriteOnce` | Switch `config.signing.key_store` to `postgres_key` (or `vault_transit`); RWO PVCs can't be shared across nodes. |
+| New replicas miss key rotations | `keyfile` store, which is single-instance | Switch `config.signing.key_store` to `postgres_key` (or `vault_transit`). |
 | Browser MCP clients fail OAuth | `config.server.allowed_origins` empty (startup `WARN` emitted) | Add your app origins; see [Configuration → cross-cutting](configuration.md). |
-| `terminationGracePeriodSeconds` clips drains | Cluster default (30 s) < `shutdown_wait` | Post-render-patch the Deployment to set `terminationGracePeriodSeconds: <shutdown_wait>+10`. |
+| `terminationGracePeriodSeconds` clips drains | Cluster default (30 s) < `shutdown_wait` | Set the chart value `terminationGracePeriodSeconds: <shutdown_wait>+10`. |
 | Admin UI accessible from the public internet | `adminIngress` shares hostname with public ingress | Use a distinct hostname + IP allowlist annotation; or set `adminIngress.enabled: false` and `kubectl port-forward`. |
 
 ## See also

@@ -25,6 +25,25 @@ type OIDCConfig struct {
 	IncludeGroupsScope bool
 	ConnectorID        string
 
+	// Protocol is "oidc" (default when empty) or "oauth2" (plain OAuth 2.0
+	// upstream: no discovery or ID token; identity read from UserinfoEndpoint).
+	Protocol string
+	// AuthorizationEndpoint, TokenEndpoint and UserinfoEndpoint are set only
+	// with Protocol "oauth2"; they come from operator config only.
+	AuthorizationEndpoint string
+	TokenEndpoint         string
+	UserinfoEndpoint      string
+	// TokenEndpointAuthMethod is "client_secret_basic" (default when empty) or
+	// "client_secret_post". It applies to both protocols.
+	TokenEndpointAuthMethod string
+	// UserinfoAppsecretProof adds appsecret_proof to the userinfo call (oauth2).
+	UserinfoAppsecretProof bool
+	// ClaimSubject, ClaimEmail and ClaimName name the top-level userinfo
+	// members read under oauth2 (defaults "sub", "email", "name").
+	ClaimSubject string
+	ClaimEmail   string
+	ClaimName    string
+
 	// JWKS, when non-nil, is the raw JSON Web Key Set used to verify ID tokens.
 	// When nil, the key set is fetched from the issuer's discovery document.
 	JWKS []byte

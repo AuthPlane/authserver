@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -567,5 +568,87 @@ func TestXAA_RequireResource_ResourceAccepted(t *testing.T) {
 	tr := h.JWTBearerExchangeWithResource(clientID, clientSecret, assertion, "tools/echo", rs.URI)
 	if tr.AccessToken == "" {
 		t.Fatal("expected access token, got empty")
+	}
+}
+
+// TestXAA_BlankScope_NeverWidensThroughPolicy sends the jwt-bearer grant over
+// HTTP with a scope made only of whitespace. The policy allows more than the
+// client is registered for and more than the assertion carries; the token
+// must hold only client ∩ assertion, never the policy's maximum.
+func TestXAA_BlankScope_NeverWidensThroughPolicy(t *testing.T) {
+	h, _ := e2e.SetupE2E(t, e2e.HarnessConfig{
+		EnableXAA: true,
+	}, []string{"tools/echo", "tools/query", "tools/admin"})
+
+	mockIdP := e2e.NewMockIdP(t)
+	idpID := h.RegisterTrustedIDP(input.RegisterIDPRequest{
+		Name:    "BlankScopeIdP",
+		Issuer:  mockIdP.Issuer,
+		JWKSUri: mockIdP.Issuer + "/.well-known/jwks.json",
+	})
+	h.CreateXAAPolicy(input.CreatePolicyRequest{
+		Name:   "Wide",
+		IDPID:  idpID,
+		Scopes: []string{"tools/echo", "tools/query", "tools/admin"},
+	})
+	clientID, clientSecret := h.RegisterConfidentialClient(
+		[]string{"urn:ietf:params:oauth:grant-type:jwt-bearer"},
+		"tools/echo tools/query",
+	)
+
+	for _, blank := range []string{" ", "\t", "   "} {
+		assertion := mockIdP.SignIDJAG(t, h.Issuer, clientID, "alice@testcorp.com", "tools/echo")
+		tr := h.JWTBearerExchange(clientID, clientSecret, assertion, blank)
+		if tr.Scope != "tools/echo" {
+			t.Errorf("scope=%q: issued scope = %q, want tools/echo (client ∩ assertion)", blank, tr.Scope)
+		}
+		parts := strings.Split(tr.AccessToken, ".")
+		if len(parts) != 3 {
+			t.Fatalf("access token is not a JWT")
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		var claims struct {
+			Scope string `json:"scope"`
+		}
+		if err := json.Unmarshal(payload, &claims); err != nil {
+			t.Fatalf("unmarshal claims: %v", err)
+		}
+		if claims.Scope != "tools/echo" {
+			t.Errorf("scope=%q: token scope claim = %q, want tools/echo", blank, claims.Scope)
+		}
+	}
+}
+
+// TestXAA_BlankScope_ExceedingPolicy_AccessDenied: when the client and
+// assertion scopes exceed the only policy, a blank scope gets 403
+// access_denied over HTTP, never a token.
+func TestXAA_BlankScope_ExceedingPolicy_AccessDenied(t *testing.T) {
+	h, _ := e2e.SetupE2E(t, e2e.HarnessConfig{
+		EnableXAA: true,
+	}, []string{"tools/echo", "tools/query"})
+
+	mockIdP := e2e.NewMockIdP(t)
+	idpID := h.RegisterTrustedIDP(input.RegisterIDPRequest{
+		Name:    "BlankScopeNarrowIdP",
+		Issuer:  mockIdP.Issuer,
+		JWKSUri: mockIdP.Issuer + "/.well-known/jwks.json",
+	})
+	h.CreateXAAPolicy(input.CreatePolicyRequest{
+		Name:   "Echo Only",
+		IDPID:  idpID,
+		Scopes: []string{"tools/echo"},
+	})
+	clientID, clientSecret := h.RegisterConfidentialClient(
+		[]string{"urn:ietf:params:oauth:grant-type:jwt-bearer"},
+		"tools/echo tools/query",
+	)
+
+	assertion := mockIdP.SignIDJAG(t, h.Issuer, clientID, "alice@testcorp.com", "tools/echo tools/query")
+	oe := h.JWTBearerExchangeExpectError(clientID, clientSecret, assertion, " ")
+	if oe.Error != "access_denied" {
+		t.Errorf("error = %q, want access_denied", oe.Error)
 	}
 }

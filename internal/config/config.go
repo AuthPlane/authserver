@@ -99,7 +99,52 @@ type OIDCConfig struct {
 	ShowLocalLogin     bool     `yaml:"show_local_login"`     // local password login: false hides the form and POST /login answers 404 (default true)
 	IncludeGroupsScope bool     `yaml:"include_groups_scope"` // auto-include "groups" scope if upstream supports it (default true)
 	ConnectorID        string   `yaml:"connector_id"`         // Dex connector_id parameter (optional)
+
+	// Protocol selects how the upstream is spoken to: "oidc" (default:
+	// discovery, ID token verification) or "oauth2" (plain OAuth 2.0 with a
+	// JSON userinfo endpoint, e.g. Facebook Login; no discovery, no ID token).
+	Protocol string `yaml:"protocol"` // "oidc" (default) or "oauth2"
+	// The three endpoints are required with protocol oauth2 and refused with oidc.
+	AuthorizationEndpoint string `yaml:"authorization_endpoint"` // oauth2 only: upstream authorization endpoint (https)
+	TokenEndpoint         string `yaml:"token_endpoint"`         // oauth2 only: upstream token endpoint (https)
+	UserinfoEndpoint      string `yaml:"userinfo_endpoint"`      // oauth2 only: JSON userinfo endpoint (https; may carry a query such as ?fields=id,name,email)
+	// TokenEndpointAuthMethod is how the client authenticates at the token
+	// endpoint: "client_secret_basic" (default) or "client_secret_post".
+	TokenEndpointAuthMethod string `yaml:"token_endpoint_auth_method"` // client_secret_basic (default) or client_secret_post
+	// UserinfoAppsecretProof adds Facebook's appsecret_proof (hex HMAC-SHA256
+	// of the access token keyed with the client secret) to the userinfo call.
+	UserinfoAppsecretProof bool `yaml:"userinfo_appsecret_proof"` // oauth2 only: send appsecret_proof on the userinfo call (default false)
+	// Claims maps top-level userinfo members to the user's identity (oauth2 only).
+	Claims OIDCClaimsConfig `yaml:"claims"`
+	// AllowPrivateAddresses lets the upstream IdP's issuer, discovery, JWKS,
+	// token and userinfo URLs (and, with protocol oauth2, the three configured
+	// endpoints) resolve to loopback, RFC 1918 or other private addresses,
+	// which the SSRF guard otherwise refuses. Link-local addresses (the cloud
+	// metadata endpoint 169.254.169.254) stay refused. Set it for an IdP on
+	// the same host, in a docker-compose network or inside the cluster
+	// (Keycloak, Dex, Authentik). The addresses come from the operator's own
+	// configuration and the IdP's discovery document, never from a caller, so
+	// unlike cimd.allow_private_addresses it is allowed with any
+	// server.issuer; serve logs a warning while it is on. Default false
+	AllowPrivateAddresses bool `yaml:"allow_private_addresses"`
 }
+
+// OIDCClaimsConfig names the top-level userinfo members read under protocol
+// oauth2. Each is one member name: no dots or brackets.
+type OIDCClaimsConfig struct {
+	Subject string `yaml:"subject"` // oauth2 only: member holding the stable provider user id (default "sub"; Facebook: "id")
+	Email   string `yaml:"email"`   // oauth2 only: member holding the email (default "email")
+	Name    string `yaml:"name"`    // oauth2 only: member holding the display name (default "name")
+}
+
+// OIDC protocol values.
+const (
+	OIDCProtocolOIDC   = "oidc"
+	OIDCProtocolOAuth2 = "oauth2"
+)
+
+// IsOAuth2 reports whether the upstream is plain OAuth 2.0.
+func (o OIDCConfig) IsOAuth2() bool { return o.Protocol == OIDCProtocolOAuth2 }
 
 // ServerConfig contains the main HTTP server settings.
 type ServerConfig struct {
@@ -171,7 +216,10 @@ type AppRoleConfig struct {
 
 // DCRConfig controls Dynamic Client Registration behavior.
 type DCRConfig struct {
-	Mode                 string        `yaml:"mode"` // "open", "approved_redirects", "admin_only"
+	// Mode: "open", "approved_redirects", "admin_only". With the admin API
+	// enabled, a mode persisted through it (PATCH /admin/settings/dcr, or
+	// authserver admin dcr set) takes precedence, on every such server.
+	Mode                 string        `yaml:"mode"`
 	ApprovedRedirects    []string      `yaml:"approved_redirects"`
 	RateLimit            float64       `yaml:"rate_limit"`
 	RateLimitBurst       int           `yaml:"rate_limit_burst"`
@@ -189,7 +237,7 @@ type CIMDConfig struct {
 	// cloud metadata endpoint. Validate refuses it unless server.issuer is
 	// localhost, so it cannot be left on in a deployment.
 	AllowPrivateAddresses bool          `yaml:"allow_private_addresses"`
-	CacheTTL              time.Duration `yaml:"cache_ttl"`
+	CacheTTL              time.Duration `yaml:"cache_ttl"` // upper bound on caching a fetched document during registration; a stored CIMD client is not re-fetched
 	FetchTimeout          time.Duration `yaml:"fetch_timeout"`
 }
 
@@ -240,7 +288,10 @@ type RateLimitConfig struct {
 
 // AdminConfig controls the admin API server.
 type AdminConfig struct {
-	Enabled           bool    `yaml:"enabled"`
+	Enabled bool `yaml:"enabled"`
+	// Address is the admin listen address. With no api_key and a localhost
+	// issuer, an address without a host (the default ":9001") listens on
+	// 127.0.0.1 only; give a host, such as 0.0.0.0:9001, to listen elsewhere.
 	Address           string  `yaml:"address"`
 	APIKey            string  `yaml:"api_key"`
 	RequestsPerSecond float64 `yaml:"requests_per_second"` // Per-IP rate limit (0 = no limit)
@@ -258,6 +309,15 @@ type AdminConfig struct {
 	// raises audit_max_lookback rather than losing reach over its own data.
 	AuditDefaultLookback time.Duration `yaml:"audit_default_lookback"`
 	AuditMaxLookback     time.Duration `yaml:"audit_max_lookback"`
+
+	// IdleTimeout is how long the admin listener keeps an idle keep-alive
+	// connection open; 0 means the default, 120s. Raise it above the idle
+	// reuse window of any proxy in front of the listener (Envoy and Istio
+	// reuse for up to an hour, Google Cloud load balancers for 600s), or the
+	// proxy can send a request on a connection the server is closing. Any
+	// client that reaches the port can hold a connection open this long, so
+	// a long value is for a listener only the proxy can reach.
+	IdleTimeout time.Duration `yaml:"idle_timeout"`
 }
 
 // ObservabilityConfig controls logging, tracing, and metrics.
@@ -409,7 +469,7 @@ type DPoPConfig struct {
 // TokenExchangeConfig controls RFC 8693 token exchange.
 type TokenExchangeConfig struct {
 	Enabled           bool          `yaml:"enabled"`
-	AllowSelfExchange bool          `yaml:"allow_self_exchange"` // when true, client may exchange its own token for narrower scope (default: false)
+	AllowSelfExchange bool          `yaml:"allow_self_exchange"` // when true, client may exchange its own token for narrower scope without consent; a token bound to another resource still needs consent for the target (default: false)
 	MaxChainDepth     int           `yaml:"max_chain_depth"`     // maximum delegation chain depth (required when enabled, 1-10)
 	TokenExpiry       time.Duration `yaml:"token_expiry"`        // TTL for exchanged tokens (required when enabled)
 }
@@ -419,4 +479,20 @@ type ConnectConfig struct {
 	StateSecret       string   `yaml:"state_secret"` // HMAC key for state tokens (required, min 32 chars)
 	AllowedReturnURLs []string `yaml:"allowed_return_urls"`
 	RedirectBaseURL   string   `yaml:"redirect_base_url"` // Base URL for OAuth callbacks
+
+	// AllowPrivateAddresses lets Broker provider endpoints (the token and
+	// revoke URLs the server calls on connect callback, vend and revoke,
+	// for the oauth and service_account protocols) be or resolve to a
+	// loopback, RFC 1918, CGNAT, ULA or other private address, for a
+	// provider the operator runs on a private network (GitLab, Jira Data
+	// Center, an internal OAuth server). Link-local addresses, where the
+	// cloud metadata endpoints are, stay refused. Provider URLs come from
+	// admin configuration, never from a caller, so unlike
+	// cimd.allow_private_addresses it is allowed with any server.issuer;
+	// serve warns at start while it is on. While it is on, whoever holds the
+	// Admin API key can point a provider at an internal service and make the
+	// server send it token and revoke requests; keep it off unless a provider
+	// needs it.
+	// Env: AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES (default: false).
+	AllowPrivateAddresses bool `yaml:"allow_private_addresses"`
 }

@@ -12,7 +12,7 @@
 
 ## Prereqs
 
-- Authplane authserver running with `xaa.enabled: true` and an admin API key. See [JWT Bearer grant](jwt-bearer-grant.md) for the underlying wire setup.
+- Authplane authserver with an admin API key. `xaa.enabled` is `true` by default (`AUTHPLANE_XAA_ENABLED`); the trusted-IdP registry starts empty, so no assertion validates until you register an IdP. Only an operator who set it to `false` gets `unsupported_grant_type`. See [JWT Bearer grant](jwt-bearer-grant.md) for the underlying wire setup.
 - One or more corporate IdPs that can sign ID-JAG assertions (`typ=oauth-id-jag+jwt`). For Okta/Entra ID this is their Cross-App Access feature; for internal services it's any signer with a JWKS endpoint.
 - Concept context: [glossary — XAA](../../concepts/glossary.md#glossary-xaa), [glossary — act-claim](../../concepts/glossary.md#glossary-act-claim), [Identity and federation](../../concepts/identity-and-federation.md), [Delegation and agent chains](../../concepts/delegation-and-agent-chains.md).
 
@@ -31,7 +31,7 @@ xaa:
   jwks_cache_ttl: 1h
 ```
 
-No env-var overrides exist for `xaa.*` — YAML only (verified against [`docs/reference/env-vars.md`](../../reference/env-vars.md)).
+Each `xaa.*` key has an `AUTHPLANE_XAA_*` env var; see [env-vars.md](../../reference/env-vars.md).
 
 ### 2. Register each trusted IdP
 
@@ -49,7 +49,11 @@ curl -s -X POST http://localhost:9001/admin/idps \
 # → IDP_ID
 ```
 
-`jwks_uri` is auto-discovered from `{issuer}/.well-known/openid-configuration` if omitted; `audience` defaults to your `server.issuer`. List and manage IdPs:
+`jwks_uri` is auto-discovered from `{issuer}/.well-known/openid-configuration` if omitted; `audience` defaults to your `server.issuer`.
+
+The IdP must be reachable at public addresses. When `jwks_uri` is left out, Authplane runs OIDC discovery on the issuer at registration; discovery refuses loopback, RFC 1918 and other special-use addresses, and the admin call then fails with `500 internal error` (the log line names `SSRF protection`). Keys are fetched through the same filter, so a JWKS URI on a private address can be registered but its assertions will not validate. Put the IdP behind a public name, or front its JWKS with a public endpoint.
+
+List and manage IdPs:
 
 ```bash
 # Verified against docs/reference/http-api.md#http-admin-idps-list
@@ -69,7 +73,7 @@ curl -s -X PUT http://localhost:9001/admin/idps/$IDP_ID \
 
 ### 3. Define an XAA policy
 
-A policy narrows what assertions from a given IdP can mint. The effective scope at token time is the **intersection** of (client scope, assertion scope, request scope, policy scope). The policy's `scopes` is the operator's hard ceiling, independent of the IdP's claim.
+A policy limits what assertions from a given IdP can mint. At token time the client's scope intersected with the assertion's scope is the ceiling. The request's `scope` must be a subset of it (else `invalid_scope`); an omitted or whitespace-only `scope` asks for the whole ceiling. That set must then fit inside the `scopes` of an enabled policy that matches the client and resource; a policy whose `scopes` does not cover it is skipped, and when none matches the request fails with `403 access_denied`. A policy never adds scopes. The policy's `scopes` is the operator's hard ceiling, independent of the IdP's claim.
 
 ```bash
 # Verified against docs/reference/http-api.md#http-admin-xaa-policies-create
@@ -90,7 +94,7 @@ curl -s -X POST http://localhost:9001/admin/xaa/policies \
 | `name` | yes | Human-readable label |
 | `idp_id` | yes | Which trusted IdP this policy applies to |
 | `client_ids` | no | If set, restricts to these client IDs. Empty = all clients. |
-| `scopes` | no | Maximum scope ceiling for this IdP+client combo. Empty = no additional narrowing. |
+| `scopes` | no | Maximum scope ceiling for this IdP+client combo. Omitted = no restriction; an explicit empty list `[]` = the policy grants nothing. |
 | `resources` | no | Allowed resource URIs. Empty = any resource registered in Authplane. |
 
 The admin API silently drops unknown fields. Field names are exactly `client_ids`, `scopes`, `resources` (not `allowed_*`).
@@ -184,11 +188,11 @@ Denial reasons emitted by `internal/services/jwt_bearer.go` and the XAA policy e
 | `jwks_fetch_failed` | Authplane cannot fetch the IdP's JWKS URI (network, DNS, TLS) | Verify reachability; force refresh with `POST /admin/idps/{id}/refresh-keys`. |
 | `replay` | Same `jti` reused | jti is single-use; mint a new assertion. |
 | `client_mismatch` | Assertion's `client_id` claim ≠ authenticated client | Align them. |
-| `invalid_scope` | Intersection of client/assertion/request/policy scopes is empty | Patch the client's `scope`, widen the policy `scopes`, or narrow the request. |
+| `invalid_scope` | Client and assertion scopes do not overlap, or the request asks for a scope outside them | Patch the client's `scope`, or narrow the request. |
 | `invalid_resource` | Resource not registered, or assertion/request resources disagree | Register the resource (`POST /admin/resources`); align the `resource` claim. An unregistered resource is detected after the `jti` is consumed, so the retry needs a fresh assertion. |
 | `resource_required` | `xaa.require_resource: true` and neither the assertion nor the request named a resource. Returned as `400 invalid_target`. | Send `resource=<registered URI>` on the token request, or mint the assertion with a `resource` claim. The refused assertion is not spent; resend it with the resource added. |
 | Assertions signed with one IdP key fail while others from the same IdP work | AuthPlane skipped that key of the IdP's JWKS: an RSA key over 4096 bits, or a key type it does not support. The log shows `WARN IdP JWKS key skipped` with the key's `kid` | Have the IdP sign with an RSA key of 2048 to 4096 bits or an EC key. |
-| `policy_denied` | XAA policy did not match (wrong `client_id`, resource, or all scopes filtered out) | List policies (`GET /admin/xaa/policies?idp_id=...`); confirm one matches the (idp, client, scope, resource) tuple. |
+| `policy_denied` (`403 access_denied`) | No enabled XAA policy matched: wrong `client_id` or resource, or the scopes asked for (the client and assertion scopes when `scope` is omitted or blank) exceed the policy's `scopes` | List policies (`GET /admin/xaa/policies?idp_id=...`); confirm one matches the (idp, client, scope, resource) tuple. |
 | `access_denied` in `strict` mode | No subject mapping exists for the IdP's subject | Create an explicit mapping (Step 4) or switch `subject_mode: auto_map`. |
 
 ## Managing policies, mappings, IdPs
@@ -225,7 +229,7 @@ curl -s https://auth.example.com/.well-known/oauth-authorization-server \
 
 ## See also
 
-- [Test XAA end-to-end with Okta playground](xaa-with-okta.md) — runnable walkthrough against `xaa.dev`. (Example pending tier-04 broker for an in-repo runnable.)
+- [Cross App Access with Okta](xaa-with-okta.md) — the tested Okta setup, with the live check kit in `demo/okta-xaa-live/`.
 - [JWT Bearer grant](jwt-bearer-grant.md) — the underlying wire grant without policy or mapping.
 - [Reference → Flow 13 — JWT Bearer / XAA](../../reference/flows.md)
 - [Topology → Enterprise XAA](../../topologies/enterprise-xaa.md) — production deployment shape.

@@ -183,3 +183,14 @@ func TestCORSMiddleware_NoOriginHeader_Passthrough(t *testing.T) {
 		t.Fatalf("status: got %d, want 200", resp.Code)
 	}
 }
+
+// A browser client must be able to read DPoP-Nonce to answer the
+// use_dpop_nonce challenge; CORS hides it unless it is exposed.
+func TestCORSMiddleware_ExposesDPoPNonce(t *testing.T) {
+	resp := doCORS(t, fakeCORSProvider{origins: []string{"https://app.example.com"}},
+		http.MethodPost, "/oauth/token", "https://app.example.com")
+	exposed := resp.Header().Get("Access-Control-Expose-Headers")
+	if !strings.Contains(exposed, "DPoP-Nonce") {
+		t.Errorf("Access-Control-Expose-Headers = %q, want it to include DPoP-Nonce", exposed)
+	}
+}

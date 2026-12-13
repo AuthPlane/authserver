@@ -2,7 +2,7 @@
 
 *Context: this is part of [Guides — Federation](README.md). Start with the primer if you haven't.*
 
-**Audience:** Operator running Authplane for a team that already has a corporate IdP. After this recipe, users click "Sign in with &lt;your IdP&gt;" on the Authplane login page and Authplane auto-provisions a local account from the ID-token claims on first login and finds it again by the IdP's `sub` on every later one.
+**Audience:** Operator running Authplane for a team that already has a corporate IdP. After this recipe, users click "Continue with &lt;your IdP&gt;" on the Authplane login page and Authplane auto-provisions a local account from the ID-token claims on first login and finds it again by the IdP's `sub` on every later one.
 
 ## What you'll achieve in 15 minutes
 
@@ -82,19 +82,20 @@ export AUTHPLANE_OIDC_REDIRECT_URI=https://auth.example.com/oidc/callback
 - **Auth0** — issuer URL requires the trailing slash. Without it, JWKS discovery fails.
 - **Okta** — confirm you're using the org URL (`https://acme.okta.com`) and not the auth-server URL (`https://acme.okta.com/oauth2/default`). The org URL hosts `/.well-known/openid-configuration` at the root.
 - **Dex** — set `oidc.connector_id` to pre-select a connector (`github`, `ldap`, …) so users skip Dex's chooser page.
+- **An IdP on a private network** (Keycloak, Dex or Authentik on the same host, in docker-compose or inside the cluster) — AuthPlane's outbound guard refuses loopback, RFC 1918 and link-local addresses, so set `oidc.allow_private_addresses: true` (`AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES=true`). Without it, an issuer on `localhost` or a private IP fails config validation, and a hostname that resolves to a private address fails at startup with `ssrf: blocked connection to private IP`; both errors name the setting. With `oidc.protocol: oauth2` it also lets the three configured endpoints name a private address. Link-local addresses (the cloud metadata endpoint) stay blocked. The setting changes addresses only, not the scheme: `oidc.issuer` must still be `https://` unless its host is `localhost`, so an in-cluster IdP needs a TLS listener (for example `https://keycloak.auth.svc.cluster.local`), not `http://keycloak:8080`. It is allowed with a production `server.issuer` and logs a startup warning; see [hardened deployment](../deploy/hardened-deployment.md#oidc-reaching-an-idp-on-a-private-network-oidcallow_private_addresses).
 
 ### 5. Restart and verify the login page
 
 ```bash
 # Verified against docs/reference/http-api.md#http-public-oidc-start
 curl -sI https://auth.example.com/oidc/start
-# Expect: 302 redirect to your IdP's /authorize with client_id, scope=openid email profile, state=<csrf-nonce>
+# Expect: 302 redirect to your IdP's /authorize with client_id, scope=openid email profile, state=<opaque sealed value>
 ```
 
 ## Verify end-to-end
 
 1. Open `https://auth.example.com/` in a fresh browser.
-2. The login page should now show a button labeled with your `display_name` (e.g. "Sign in with Okta").
+2. The login page should now show a button labeled with your `display_name` (e.g. "Continue with Okta").
 3. Click it. You should land at the IdP's login page. Authenticate.
 4. The IdP redirects you back to `/oidc/callback`, then to wherever the original `/oauth/authorize` request was headed (or the Authplane home page if you started cold).
 5. Confirm a local user was provisioned:
@@ -115,14 +116,42 @@ authserver admin user list | grep your-email@example.com
 | IdP returns `redirect_uri mismatch` | The URL registered at the IdP does not exactly match `oidc.redirect_uri` | Compare character-for-character — protocol, host, port, path, and trailing slash all matter. |
 | Federated user's account has no email | The IdP did not return an `email` claim in the ID token | Sign-in still works — users are keyed on the IdP's `sub`. To populate the email, add `email` to `oidc.scopes` and expose the claim in the IdP-side app config; it is filled in on the next login. |
 | "The email address your identity provider shared is already used by another account" (HTTP 409) on first IdP login | The IdP asserted an email that a local (or another federated) account already holds. Authplane does not link accounts by email, so the login is refused and audited as `user.oidc_login_failed` with `reason=email_in_use` | Decide which account is the user's: give the other account a different email (`authserver admin user update`) or delete it, then retry the IdP login. |
+| `/oidc/start` answers 400 "The sign-in link is too long" | Its `redirect` parameter is over 944 bytes (`WARN OIDC start refused: redirect too long`) | Shorten the post-login target; a long query string usually belongs in the app, not in the redirect. |
+| "Sign-in is temporarily unavailable" (500) on `/oidc/start` or `/oidc/callback` | The session cookie settings could not be read: the log shows `ERROR OIDC state cookie policy resolution failed` (start) or `... failed on callback` (callback). The callback expires the state cookie and sends no token request | Fix the store or provider that serves the session cookie settings, then start the sign-in again. |
+| `serve` exits at startup: `oidc.issuer "..." is a loopback or private address` or `ssrf: blocked connection to private IP` | The IdP runs on localhost, a container network or inside the cluster, and the outbound guard refuses private addresses | Set `oidc.allow_private_addresses: true` (see [step 4](#4-per-provider-quirks)). |
 | Redirect loop between Authplane and IdP | `oidc.redirect_uri` points to the IdP, not to Authplane | The redirect URI must be **Authplane's** callback (`/oidc/callback`), not the IdP's. |
-| "Invalid or expired state. Please try again." on the callback | Browser cookies blocked, multi-tab login race, or replayed / stale state | One tab per login attempt; ensure the session cookie domain matches the issuer; check `session.secure: true` if issuer is HTTPS. The log line says which check failed — `WARN OIDC state decode failed`, `WARN OIDC state expired`, or `WARN OIDC state cookie mismatch` (`handleOIDCCallback` in `api/public/oauth/oidc.go`). |
+| "Invalid or expired state. Please try again." on the callback | Browser cookies blocked, multi-tab login race, replayed / stale state, a sign-in started before an upgrade, or two state cookies (`__Host-authserver_oidc_state` on HTTPS, `authserver_oidc_state` otherwise) in the request | One tab per login attempt, then start the sign-in again; ensure the session cookie domain matches the issuer; check `session.secure: true` if issuer is HTTPS. The log line says which check failed — `WARN OIDC state decode failed`, `WARN OIDC state expired`, `WARN OIDC state cookie duplicated`, `WARN OIDC state decoded with an empty field`, or `WARN OIDC state cookie mismatch` (`handleOIDCCallback` in `api/public/oauth/oidc.go`). |
 | Login works but the user can't reach `/authorize` afterward | `show_local_login: false` and the user has no consent grants yet | Normal first-time path — the consent screen renders next. If it doesn't, check that the OAuth client redirect URI matches. |
 | `POST /login` returns 404 | `show_local_login: false` — local password login is disabled | Expected. Sign in through the IdP button, or set `AUTHPLANE_OIDC_SHOW_LOCAL_LOGIN=true` and restart to restore password login. |
 
+## Changing the upstream provider
+
+Authplane supports **one** upstream provider, and federated users are keyed by that provider's subject (`sub`, or the member `oidc.claims.subject` names). A database is therefore tied to the upstream its federated users came from: pointed at a different upstream, the old users could no longer sign in, and a new user whose subject happens to match an old one would be signed in to that old account.
+
+So the server records the upstream on first start (in the `runtime_settings` table, key `oidc.upstream_binding`) and **refuses to start** when `oidc:` names a different upstream while federated users exist. The upstream is:
+
+- with `protocol: oidc` (the default), the `issuer`, exactly as configured;
+- with `protocol: oauth2`, the scheme and host of `userinfo_endpoint` together with `client_id`. A provider API version in the URL path (Facebook's `v21.0`) is not a change, but a new client id is: Facebook user ids are app-scoped, so a new Meta app gives every user a new id.
+
+The startup error names the stored and the configured upstream and the number of federated users. Your choices:
+
+1. **It is a mistake.** Restore the previous `oidc:` settings.
+2. **Same provider, new address** (for example the IdP moved to a new issuer URL and still issues the same subjects). Bind the database to the new address and start again:
+
+   ```bash
+   # Verified against docs/reference/cli.md#cli-oidc-rebind
+   authserver oidc rebind            # prints both upstreams and the user count, changes nothing
+   authserver oidc rebind --confirm  # stores the configured upstream
+   ```
+
+3. **A different provider.** Delete the federated users (`authserver admin user list`, then `authserver admin user delete --id <id>` (add `--force` for users with active tokens)) or start on a new database. With no federated users left, the server binds itself to the new upstream on its next start.
+
+A database with only local users is never refused; the binding follows the configuration. With `oidc.enabled: false` nothing is checked or changed.
+
 ## Limitations
 
-- **One upstream OIDC provider per Authplane instance.** For multiple IdPs, front them with [Dex](https://dexidp.io/) and configure Authplane to use Dex as the single upstream.
+- **One upstream OIDC provider per Authplane instance.** For multiple IdPs, front them with [Dex](https://dexidp.io/) and configure Authplane to use Dex as the single upstream. Switching the upstream on a database with federated users is refused at startup (see [Changing the upstream provider](#changing-the-upstream-provider)).
+- **Providers without OpenID Connect** (Facebook, GitHub, other plain OAuth 2.0 providers with a JSON user endpoint) use `oidc.protocol: oauth2`; see [Sign in with a plain OAuth 2.0 provider](oauth2.md).
 - **No account linking by email.** Federated users are identified by the IdP's `sub`, not by email. The `email` claim is optional; an email already held by another account blocks that user's first IdP login (see above).
 - **No SCIM provisioning yet.** Users are JIT-provisioned on first login. Bulk pre-provisioning is roadmap.
 

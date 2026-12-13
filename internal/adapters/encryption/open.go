@@ -45,11 +45,23 @@ func openVaultTransit(ctx context.Context, vtc config.VaultTransitEncryptConfig,
 		mountPath = "transit"
 	}
 
-	client, err := hcvault.NewClient(ctx, hcvault.ClientConfig{
+	cc := hcvault.ClientConfig{
 		Address: vtc.Address,
 		Token:   token,
 		Mount:   mountPath,
-	}, obs.WithComponent("vault-enc-client"))
+	}
+	// auth_method: approle reads the role and secret ids from the env vars
+	// the config names. Without this branch the approle settings (which the
+	// Helm chart sets) were ignored and startup failed for want of a token.
+	if vtc.AuthMethod == "approle" {
+		cc.Token = ""
+		cc.AppRole = &hcvault.AppRoleAuth{
+			RoleID:   os.Getenv(vtc.AppRole.RoleIDEnv),
+			SecretID: os.Getenv(vtc.AppRole.SecretIDEnv),
+		}
+	}
+
+	client, err := hcvault.NewClient(ctx, cc, obs.WithComponent("vault-enc-client"))
 	if err != nil {
 		return nil, fmt.Errorf("vault transit encrypt client: %w", err)
 	}

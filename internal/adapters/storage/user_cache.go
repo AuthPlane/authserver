@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/authplane/authserver/internal/domain"
 	"github.com/authplane/authserver/internal/domain/user"
@@ -97,6 +98,11 @@ type Entry struct {
 }
 
 var _ output.UserStore = (*cachedUserStore)(nil)
+
+// LockForUpdate goes to the store: a lock is never served from the cache.
+func (c *cachedUserStore) LockForUpdate(ctx context.Context, id string) error {
+	return c.inner.LockForUpdate(ctx, id)
+}
 
 // GetByID short-circuits to the cache when an entry exists.
 func (c *cachedUserStore) GetByID(ctx context.Context, id string) (*user.User, error) {
@@ -194,4 +200,16 @@ func (c *cachedUserStore) List(ctx context.Context) ([]user.User, error) {
 
 func (c *cachedUserStore) Count(ctx context.Context) (int, error) {
 	return c.inner.Count(ctx)
+}
+
+// CountByProvider passes through to the wrapped store when it can count by
+// provider (the postgres and sqlite stores can); counts are never cached.
+func (s *cachedUserStore) CountByProvider(ctx context.Context, provider user.Provider) (int, error) {
+	c, ok := s.inner.(interface {
+		CountByProvider(context.Context, user.Provider) (int, error)
+	})
+	if !ok {
+		return 0, fmt.Errorf("user store %T cannot count users by provider", s.inner)
+	}
+	return c.CountByProvider(ctx, provider)
 }

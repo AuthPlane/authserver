@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -37,6 +38,20 @@ func (tm *TransactionManager) WithTransaction(ctx context.Context, fn func(ctx c
 	}
 
 	txCtx := context.WithValue(ctx, txContextKey{}, tx)
+
+	// Roll back if fn panics, so a recovered panic does not leak the pooled
+	// connection with an open transaction and its row locks. The rollback
+	// ignores the caller's cancellation and is bounded.
+	defer func() {
+		if p := recover(); p != nil {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			if rbErr := tx.Rollback(rbCtx); rbErr != nil {
+				slog.ErrorContext(ctx, "transaction rollback after panic failed", "error", rbErr)
+			}
+			cancel()
+			panic(p)
+		}
+	}()
 
 	if err := fn(txCtx); err != nil {
 		if rbErr := tx.Rollback(ctx); rbErr != nil {

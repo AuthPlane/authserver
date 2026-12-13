@@ -115,8 +115,8 @@ Note: `Authorization: DPoP ...` (not `Bearer`).
 
 ### `dpop.enabled`
 
-**What:** Turns on DPoP support. When enabled, clients *may* include DPoP proofs. It's opt-in per client — clients that don't send proofs still get regular Bearer tokens.
-**Default:** `false`
+**What:** Turns on DPoP support. Clients may include proofs; a client that sends none still gets a Bearer token.
+**Default:** `true`
 **Risk if enabled without clients ready:** None. DPoP is additive. Existing clients without DPoP continue working.
 
 ### `dpop.proof_lifetime`
@@ -247,7 +247,11 @@ DPoP works with all token-issuing grants:
 | Authorization code | Yes | Proof at token endpoint; `cnf.jkt` in access token |
 | Client credentials | Yes | Same flow |
 | Token exchange | Yes | DPoP proof at exchange; can override or propagate `cnf.jkt` |
-| Refresh token | Yes | DPoP proof required on refresh; binding maintained |
+| Refresh token | Yes | Public clients' refresh tokens are bound to the key used when they were issued; access tokens issued on refresh follow the proof sent (see below) |
+
+### Refresh tokens and the DPoP key
+
+**Refresh tokens of public clients are bound to the DPoP key** (RFC 9449 §5). When a public client (no client secret) gets its refresh token with a DPoP proof, every refresh must carry a valid proof for the same key; a request with no proof or another key's proof is refused with `invalid_dpop_proof`, and the refresh token stays usable by the key holder. The rotated refresh token keeps the binding. Refresh tokens of confidential clients are not key-bound, because client authentication already constrains them; their access tokens follow the proof sent with each refresh. Refresh tokens issued before 0.2.5, or without a proof, stay unbound. If you turn `dpop.enabled` off, bound refresh tokens can no longer be used and those clients sign in again.
 
 ## Security properties
 
@@ -269,7 +273,7 @@ DPoP works with all token-issuing grants:
 | `use_dpop_nonce` | Server requires a nonce you didn't include | Read the `DPoP-Nonce` response header, include it in your proof's `nonce` claim, and retry |
 | `invalid_dpop_proof` (too large) | The `DPoP` header is over 8 KiB and was rejected before parsing | A real proof is under 2.5 KB. Send one proof per request with only the standard claims. |
 | `invalid_dpop_proof` (replay) | You reused a `jti` | Generate a fresh UUID for every proof. Each proof must have a unique `jti`. Replay tracking is backed by the [Replay Store](glossary.md#glossary-replay-store). |
-| Token type is `Bearer` not `DPoP` | DPoP is not enabled or proof wasn't included | Check `dpop.enabled: true` in config. Ensure the `DPoP` header is present on the token request. |
+| Token type is `Bearer` not `DPoP` | The client sent no DPoP proof (or an operator set `dpop.enabled: false`) | Send a `DPoP` header on the token request; check `dpop.enabled` is not false. |
 
 ## Where to go next
 

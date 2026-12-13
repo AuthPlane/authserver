@@ -117,26 +117,22 @@ The Claude Code items below were observed on 1.x. Claude Code 2.1.270 registers 
 
 ### Claude Code: Scope absent from authorize request
 
-**Bug:** anthropics/claude-code#12077
 **Impact:** Claude Code omits `scope` from the `/oauth/authorize` URL. Without a workaround, the AS issues a zero-scope token, causing 403 on every tool call.
 **Workaround:** Set `oauth.require_scope: false` in config.yaml (or `AUTHPLANE_OAUTH_REQUIRE_SCOPE=false`). Authplane then substitutes all registered scopes for the resource when scope is absent — one of the two responses RFC 6749 §3.3 permits. A warning log is emitted for operator visibility.
 **Test:** `TestAuthorize_MissingScope_DefaultScopes` (integration), `TestAuthorize_RequireScope_*` (unit + HTTP).
 
 ### Claude Code: Scope absent from DCR
 
-**Bug:** anthropics/claude-code#4540
 **Impact:** Claude Code omits `scope` from the DCR request body. This is harmless — Authplane does not enforce scope at registration time; scope enforcement happens at authorize/token time.
 **Workaround:** None needed. DCR accepts requests without scope.
 
 ### Claude Code: offline_access not requested
 
-**Bug:** anthropics/claude-code#7744
 **Impact:** Claude Code does not include `offline_access` in scope. Authplane issues refresh tokens regardless (all authorization_code grants get a refresh token), so this has no practical impact.
 **Workaround:** None needed.
 
 ### Claude Code: Resource absent from authorize request
 
-**Bug:** anthropics/claude-code#10572
 **Impact:** Claude Code omits `resource` from the authorize URL. When resource is absent, Authplane defaults scope to ALL registered scopes (not just those for a specific resource). The token's `aud` claim will be empty.
 **Workaround:** `oauth.require_scope: false` handles scope defaulting. Resource binding is optional per RFC 8707.
 **Test:** `TestAuthorize_MissingScope_DefaultScopes/no_scope_no_resource` (integration).
@@ -149,26 +145,23 @@ The Claude Code items below were observed on 1.x. Claude Code 2.1.270 registers 
 
 ```yaml
 server:
-  host: 0.0.0.0
-  port: 8080
+  address: ":8080"
+  issuer: http://localhost:8080
 
 storage:
   driver: sqlite
   sqlite:
     path: ./data/authserver.db
 
-oauth:
-  issuer: http://localhost:8080
-
 dcr:
   mode: open
 
 resources:
-  - name: my-mcp-server
-    uri: http://localhost:3000
+  - slug: my-mcp-server
+    uri: http://localhost:3000/mcp
     scopes:
-      - mcp:echo
-      - mcp:db_query
+      - { name: mcp:echo }
+      - { name: mcp:db_query }
 ```
 
 ### Minimal config.yaml for Claude Code
@@ -177,8 +170,8 @@ Claude Code omits `scope` from authorize requests. Set `oauth.require_scope: fal
 
 ```yaml
 server:
-  host: 0.0.0.0
-  port: 8080
+  address: ":8080"
+  issuer: http://localhost:8080
 
 storage:
   driver: sqlite
@@ -192,11 +185,11 @@ dcr:
   mode: open
 
 resources:
-  - name: my-mcp-server
-    uri: http://localhost:3000
+  - slug: my-mcp-server
+    uri: http://localhost:3000/mcp
     scopes:
-      - mcp:echo
-      - mcp:db_query
+      - { name: mcp:echo }
+      - { name: mcp:db_query }
 ```
 
 Or via environment variable: `AUTHPLANE_OAUTH_REQUIRE_SCOPE=false`.

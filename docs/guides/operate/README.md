@@ -8,7 +8,7 @@ Day-2 operations: clients, users, resources, grants, signing keys, forensic quer
 ## Shared setup
 
 - Export the admin API key once per shell. `export AUTHPLANE_ADMIN_API_KEY="$(openssl rand -hex 32)"` if you are bootstrapping; otherwise copy it from your secret store.
-- The admin server listens on `admin.address` (default `:9001`). **Never expose this port to the internet.** Keep it behind a VPN, an internal LB with allowlisted source IPs, or an mTLS terminator.
+- The admin server listens on `admin.address` (default `:9001`; with no `admin.api_key` and a localhost issuer, `127.0.0.1:9001`). **Never expose this port to the internet.** Keep it behind a VPN, an internal LB with allowlisted source IPs, or an mTLS terminator.
 - The Admin UI lives at `http://<admin-host>:9001/admin/ui/`. CLI, REST, and UI share the same service layer — every mutation emits the same audit row regardless of surface.
 
 ## Reading order

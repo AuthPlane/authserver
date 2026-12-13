@@ -511,6 +511,9 @@ func TestValidate_OIDCIssuerHTTPLocalhostAllowed(t *testing.T) {
 	cfg.OIDC.ClientID = "my-client"
 	cfg.OIDC.ClientSecret = "my-secret"
 	cfg.OIDC.RedirectURI = "http://localhost:9000/oidc/callback"
+	// A localhost IdP is reachable only with the SSRF filter off for OIDC
+	// (TestValidate_OIDCIssuerOnAPrivateAddress); with it, plain http is allowed.
+	cfg.OIDC.AllowPrivateAddresses = true
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("HTTP localhost OIDC issuer should be allowed for dev: %v", err)
 	}
@@ -598,6 +601,7 @@ func TestValidate_ConnectorIDValid(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.OIDC.Enabled = true
 	cfg.OIDC.Issuer = "http://localhost:5556"
+	cfg.OIDC.AllowPrivateAddresses = true
 	cfg.OIDC.ClientID = "my-client"
 	cfg.OIDC.ClientSecret = "my-secret"
 	cfg.OIDC.RedirectURI = "http://localhost:9000/oidc/callback"
@@ -611,6 +615,7 @@ func TestValidate_ConnectorIDInvalid(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.OIDC.Enabled = true
 	cfg.OIDC.Issuer = "http://localhost:5556"
+	cfg.OIDC.AllowPrivateAddresses = true
 	cfg.OIDC.ClientID = "my-client"
 	cfg.OIDC.ClientSecret = "my-secret"
 	cfg.OIDC.RedirectURI = "http://localhost:9000/oidc/callback"

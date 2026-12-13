@@ -38,7 +38,7 @@ Run it as the user the server runs as (the forms above do): a command that creat
 
 ## Recipe: clients
 
-Create, list, suspend, revoke, rotate. CLI catalog: [`authserver admin client`](../../reference/cli.md#cli-admin-client).
+Create, list, update, delete, rotate-secret. CLI catalog: [`authserver admin client`](../../reference/cli.md#cli-admin-client).
 
 ```bash
 # Create a confidential client; the secret prints once
@@ -56,7 +56,7 @@ authserver admin client list --status active
 authserver admin client rotate-secret --id $CLIENT_ID
 # → docs/reference/cli.md#cli-admin-client-rotate-secret
 
-# Hard-delete with active issuances (forensic only; prefer suspend)
+# Hard-delete with active issuances (forensic only)
 authserver admin client delete --id $CLIENT_ID --force
 ```
 
@@ -66,7 +66,7 @@ authserver admin client delete --id $CLIENT_ID --force
 
 ## Recipe: users
 
-Create, list, disable, force-logout. CLI catalog: [`authserver admin user`](../../reference/cli.md#cli-admin-user).
+Create, list, update, delete, force-logout. CLI catalog: [`authserver admin user`](../../reference/cli.md#cli-admin-user).
 
 ```bash
 authserver admin user create --email ops@example.com --password "$(openssl rand -hex 16)" \
@@ -93,9 +93,11 @@ authserver admin resource create --slug my-mcp --backend-kind mint \
   --scopes 'mcp:echo||Echo a message'
 # → docs/reference/cli.md#cli-admin-resource-create
 
-# Register a Broker resource against an upstream provider
+# Register a Broker resource against an upstream provider.
+# --broker-provider takes the provider's id (printed by `admin provider create`,
+# or listed by `admin provider list`), not its slug.
 authserver admin resource create --slug github-repo --backend-kind broker \
-  --uri https://api.github.com --broker-provider github \
+  --uri https://api.github.com --broker-provider $PROV_ID \
   --scopes 'repo|repo|GitHub repo read/write'
 
 # Patch one field (PATCH semantics — omitted flags untouched)
@@ -219,9 +221,11 @@ The CLI writes no `key.rotated` audit row and moves no metric — only `POST /ad
 
 There is **no `authserver admin audit` CLI subcommand**. Query the REST endpoint with `curl`. HTTP route: [`GET /admin/audit`](../../reference/http-api.md#http-admin-audit-list).
 
+The `date -d` calls use GNU date. On macOS, use `date -u -v-1H` (or `-v-1d`) instead.
+
 ```bash
 # Token issuances in the last hour
-curl -fsS "http://localhost:9001/admin/audit?action=token.issued&since=$(date -u -v-1H '+%Y-%m-%dT%H:%M:%SZ')" \
+curl -fsS "http://localhost:9001/admin/audit?action=token.issued&since=$(date -u -d '1 hour ago' '+%Y-%m-%dT%H:%M:%SZ')" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | {created_at, actor_id, client_id, detail}'
 ```
 
@@ -239,7 +243,7 @@ authserver admin dcr set --mode admin_only      # or open / approved_redirects
 # → docs/reference/cli.md#cli-admin-dcr-set
 ```
 
-`dcr set` persists; live updates without restart go through `PATCH /admin/settings/dcr`.
+`dcr set` persists the mode, and every running server with the admin API enabled applies it within 5 seconds, as it does a change made through `PATCH /admin/settings/dcr` on any one of them; servers with the admin API disabled keep `dcr.mode`. The persisted mode takes precedence over `dcr.mode` on those servers. Unlike the admin API, `dcr set` records no `dcr.mode_updated` audit event.
 
 ---
 
@@ -249,7 +253,7 @@ After any mutation:
 
 1. Confirm the resource state: re-run the corresponding `list` / `get`.
 2. Confirm the audit row: `GET /admin/audit?action=<expected-action>&limit=5`.
-3. (Production) confirm the metric: e.g. `authserver_active_clients` after `client.deleted`. Canonical names in `internal/observability/metrics.go`.
+3. (Production) confirm the metric where one is recorded. Canonical names in `internal/observability/metrics.go`; [metrics.md](../../reference/metrics.md) marks the ones that are registered but not recorded yet.
 
 ---
 
@@ -270,8 +274,9 @@ After any mutation:
 
 | Day-2 task | Recipe | Frequency |
 |---|---|---|
+| Page through clients or tokens | `GET /admin/clients`, `GET /admin/tokens` | List endpoints accept `limit` 1-500 (`400 limit must be 1..500` otherwise) |
 | Rotate one client secret | `admin client rotate-secret` | On suspected client-credential leak |
-| Suspend then revoke a misbehaving client | `admin client …` + suspend → revoke | Incident response |
+| Delete a misbehaving client | `admin client delete --id <id> --force` | Incident response |
 | Force-logout a compromised user | `admin user force-logout` | Within 5 min of detection |
 | Rotate signing keys | `POST /admin/keys/rotate` (or `admin key rotate --config …`) | Scheduled (≤ 90 days); on compromise follow the [incident runbook](incident-runbook.md#incident-signing-key-compromise) |
 | Audit a specific user's grants | `admin grant list-user-grants` | Per support ticket / GDPR request |

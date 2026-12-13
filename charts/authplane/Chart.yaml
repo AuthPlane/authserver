@@ -2,11 +2,10 @@ apiVersion: v2
 name: authplane
 description: OAuth 2.1 Authorization Server for the Model Context Protocol (MCP)
 type: application
-version: 0.4.4
-appVersion: "0.2.4"
+version: 0.4.5
+appVersion: "0.2.5"
 kubeVersion: ">=1.26.0-0"
-home: https://github.com/authplane/authserver
-icon: https://raw.githubusercontent.com/authplane/authserver/main/web/admin/public/favicon.svg
+home: https://github.com/AuthPlane/authserver
 keywords:
   - oauth
   - oauth2
@@ -15,51 +14,35 @@ keywords:
   - model-context-protocol
   - openid-connect
 sources:
-  - https://github.com/authplane/authserver
+  - https://github.com/AuthPlane/authserver
 maintainers:
-  - name: diegob
-    url: https://github.com/authplane
+  - name: AuthPlane
+    url: https://github.com/AuthPlane
 annotations:
   artifacthub.io/changes: |
-    - kind: fixed
-      description: "ServiceMonitor scrapes the admin port (9000 had no /metrics handler)"
-    - kind: changed
-      description: "config.oauth.require_scope default flipped to true (matches DefaultConfig)"
-    - kind: added
-      description: "config.signing.vault_transit + postgres_key sub-blocks"
-    - kind: added
-      description: "config.resources / broker_providers / connect blocks (Inc 70 / 71)"
-    - kind: added
-      description: "AES master-key data-encryption secret rendering and env-var pass-through"
-    - kind: added
-      description: "secrets.connectStateSecret with AUTHPLANE_CONNECT_STATE_SECRET wiring"
-    - kind: added
-      description: "values.schema.json blocking known retired Inc 70 keys"
-    - kind: added
-      description: "networkPolicy.egress, serviceAccount.projectedToken (IRSA), xaa.require_resource, oidc.connector_id"
-    - kind: changed
-      description: "postgres DSN helper urlquery-escapes user/db; appVersion bumped to 0.1.0-rc1"
-    - kind: changed
-      description: "appVersion bumped to 0.1.1 (Go 1.26.5 + dependency security updates)"
-    - kind: changed
-      description: "appVersion bumped to 0.1.2 (Go 1.26.6 + security hardening); config.oidc.client_secret_env renamed to client_secret_ref (old key still honored, deprecated)"
-    - kind: changed
-      description: "appVersion bumped to 0.2.0 (MCP Authorization 2026-07-28); config.client_credentials/dpop/token_exchange/xaa.enabled now default to true, matching the server's own defaults"
-    - kind: added
-      description: "config.cimd.allow_private_addresses (default false)"
-    - kind: changed
-      description: "appVersion bumped to 0.2.1 (consent revocation reaches exchanged tokens; scope ceiling enforced on authorization_code and refresh_token); config.oauth.default_client_scope added"
-    - kind: changed
-      description: "appVersion bumped to 0.2.2 (security fixes in token exchange, client_credentials, jwt-bearer and refresh; migrations 014-016 run on upgrade; fronting links require the gateway to be declared, see the CHANGELOG upgrade notes)"
-    - kind: fixed
-      description: "Rendering fails when keyfile signing keys would live in per-pod emptyDirs across more than one replica (replicaCount > 1 or autoscaling); NOTES.txt warns when a single pod keeps them in an emptyDir, and when keyfile runs on a persistent volume with more than one replica (keyfile is single-instance)"
-    - kind: changed
-      description: "appVersion bumped to 0.2.3 (security fixes in token revocation, token exchange, introspection and purge; Go 1.26.9; signing-key creation, rotation and publication fixed on every key store; admin key commands need the server config or key-store env vars; see the CHANGELOG upgrade notes)"
     - kind: security
-      description: "appVersion bumped to 0.2.4 (go-jose 4.1.9 closes an anonymous CPU-exhaustion denial of service through the DPoP header and token revocation, CVE-2026-116587; Go 1.27.4 and all dependencies at latest; request headers capped at 32 KiB and DPoP proofs at 8 KiB; see the CHANGELOG upgrade notes)"
+      description: "appVersion bumped to 0.2.5 (a whitespace-only scope on the jwt-bearer grant no longer lets an XAA policy issue scopes beyond the client's registration and the assertion; the upstream sign-in state is sealed so a callback URL no longer exposes the PKCE verifier; deleting or forcing out a user and force-deleting a client revoke every access token they hold; introspection responses are not cacheable; the Admin API bounds request time; the admin console's script policy is hash-only; public clients' refresh tokens are bound to their DPoP key; a rejected DPoP proof no longer revokes the session on refresh; the server's Vault credentials can no longer be named as a Broker secret; admin changes to cross-app access are audited; every dependency at its latest release; see the CHANGELOG)"
+    - kind: added
+      description: "Sign-in with Facebook and other plain OAuth 2.0 providers (oidc.protocol: oauth2); new admin.idle_timeout setting (default 120s)"
+    - kind: added
+      description: "config.oidc.allow_private_addresses (default false) for an identity provider on a private or in-cluster address"
+    - kind: added
+      description: "config.connect.allow_private_addresses (default false) for Broker providers on a private or in-cluster address"
+    - kind: fixed
+      description: "vault.dataEncryption now delivers its Vault credential (token or AppRole) from existingSecret or inline dev values; before, the chart named variables it never set and the server could not start"
+    - kind: changed
+      description: "Upgrade notes for 0.2.5: the server refuses to start when the upstream identity provider changed on a database with federated users (see authserver oidc rebind); a keyless dev admin port listens on loopback only; a persisted DCR mode wins over dcr.mode on admin-API servers; force-logout and user deletion fail on a store error; sign-ins in flight during the upgrade fail once; public clients that get a refresh token with a DPoP proof must refresh with the same key; admin list limit above 500 is a 400; see the CHANGELOG upgrade notes"
+    - kind: changed
+      description: "The Admin API port moves to its own Service, <fullname>-admin, always ClusterIP, so a LoadBalancer or NodePort service.type no longer publishes it; adminIngress and the ServiceMonitor follow it"
+    - kind: changed
+      description: "config.oidc.include_groups_scope defaults to true, like the server (the scope is requested only when the provider lists it)"
+    - kind: added
+      description: "terminationGracePeriodSeconds and waitImage values; seccompProfile RuntimeDefault in podSecurityContext"
+    - kind: fixed
+      description: "Rendering fails when config.server.address or config.admin.address leaves ports 9000/9001, which the chart hard-codes; the wait-for-postgres init container is skipped when no database host is known"
   artifacthub.io/images: |
     - name: authplane
-      image: authplane/authserver:0.2.4
+      image: authplane/authserver:0.2.5
   artifacthub.io/license: AGPL-3.0-or-later
 dependencies:
   - name: postgresql

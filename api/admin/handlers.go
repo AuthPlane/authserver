@@ -107,12 +107,11 @@ func (h *handlers) handleRotateClientSecret(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *handlers) handleListClients(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	offset, _ := strconv.Atoi(q.Get("offset"))
-	if limit <= 0 {
-		limit = 50
+	limit, offset, ok := parseListPage(w, r)
+	if !ok {
+		return
 	}
+	q := r.URL.Query()
 
 	filter := input.ClientFilter{
 		Status: q.Get("status"),
@@ -191,12 +190,11 @@ func (h *handlers) handleReactivateClient(w http.ResponseWriter, r *http.Request
 // --- Tokens ---
 
 func (h *handlers) handleListTokens(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	offset, _ := strconv.Atoi(q.Get("offset"))
-	if limit <= 0 {
-		limit = 50
+	limit, offset, ok := parseListPage(w, r)
+	if !ok {
+		return
 	}
+	q := r.URL.Query()
 
 	filter := input.TokenFilter{
 		ClientID: q.Get("client_id"),
@@ -221,11 +219,9 @@ func (h *handlers) handleListUserTokens(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	offset, _ := strconv.Atoi(q.Get("offset"))
-	if limit <= 0 {
-		limit = 50
+	limit, offset, ok := parseListPage(w, r)
+	if !ok {
+		return
 	}
 
 	resp, err := h.admin.ListUserTokens(r.Context(), id, limit, offset)

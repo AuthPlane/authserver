@@ -156,6 +156,14 @@ func TestIntrospectHTTP_ValidToken_ReturnsActive(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status: got %d, want 200", resp.StatusCode)
 	}
+	// An active response carries sub, scope and client_id: caches must not
+	// keep it (OAuth 2.1 §3.2.3).
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	if got := resp.Header.Get("Pragma"); got != "no-cache" {
+		t.Errorf("Pragma = %q, want no-cache", got)
+	}
 
 	var result map[string]any
 	json.NewDecoder(resp.Body).Decode(&result)

@@ -50,6 +50,15 @@ func NewServer(ctx context.Context, cfg config.AdminConfig, admin Provider, obs 
 			Addr:              cfg.Address,
 			Handler:           mux,
 			ReadHeaderTimeout: 10 * time.Second,
+			// Well under adminMutationTimeout: a mutation's deadline starts
+			// before its body is read, so without this an authenticated
+			// client could pace its body to choose the moment the deadline
+			// cancels the write.
+			ReadTimeout: adminReadTimeout,
+			// Set explicitly: left at zero it would fall back to
+			// ReadTimeout and close idle keep-alive connections after 30s,
+			// sooner than proxies in front of the listener reuse them.
+			IdleTimeout: idleTimeout(cfg),
 			// Backstop for headers too large to read; RequestHeaderLimit
 			// enforces the real cap. See the constants.
 			MaxHeaderBytes: shared.ServerMaxHeaderBytes,
@@ -93,6 +102,7 @@ func NewServer(ctx context.Context, cfg config.AdminConfig, admin Provider, obs 
 	if authMW == nil {
 		authMW = newAPIKeyMiddleware(cfg.APIKey)
 	}
+	authMW = detachedMutations{inner: authMW}
 	if err := registerRoutes(mux, authMW, admin, obs, opts.System, opts.Keys, opts.DCR, opts.XAA, opts.Resources, opts.BrokerProviders, opts.Grants, opts.Issuances, opts.Fronting, opts.ExtraRoutes); err != nil {
 		return nil, err
 	}
@@ -194,4 +204,13 @@ func (rl *adminRateLimiter) Wrap(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// idleTimeout is the admin listener's keep-alive idle timeout: the
+// configured one, or adminIdleTimeout when none is set.
+func idleTimeout(cfg config.AdminConfig) time.Duration {
+	if cfg.IdleTimeout > 0 {
+		return cfg.IdleTimeout
+	}
+	return adminIdleTimeout
 }

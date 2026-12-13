@@ -406,7 +406,7 @@ func (s *TokenService) exchangeCode(ctx context.Context, req input.ExchangeCodeR
 			return nil
 		}
 		var refreshErr error
-		refreshPlain, refreshErr = s.createRefreshToken(txCtx, span, familyID, now, tokenCfg.RefreshTokenExpiry)
+		refreshPlain, refreshErr = s.createRefreshToken(txCtx, span, familyID, now, tokenCfg.RefreshTokenExpiry, refreshBindJKT(authedClient, dpopJKT))
 		return refreshErr
 	}
 	if s.txManager != nil {
@@ -572,6 +572,39 @@ func (s *TokenService) refreshToken(ctx context.Context, req input.RefreshTokenR
 		return nil, fmt.Errorf("resolve token config: %w", err)
 	}
 
+	// Validate the DPoP proof if present (RFC 9449), before the consume
+	// below: a rejected proof (bad htu, clock skew, or the use_dpop_nonce
+	// challenge, which RFC 9449 §8 expects the client to answer by retrying)
+	// must leave the refresh token unspent. Validated after the consume, the
+	// retry presented a spent token, tripped reuse detection and revoked the
+	// whole family.
+	var dpopJKT string
+	if req.DPoPProof != "" {
+		jkt, dpopErr := s.validateDPoP(ctx, span, req.DPoPProof, req.HTTPMethod, req.HTTPURL, "")
+		if dpopErr != nil {
+			return nil, dpopErr
+		}
+		dpopJKT = jkt
+	}
+
+	// A refresh token issued under DPoP to a public client is bound to that
+	// key (RFC 9449 §5): the request must carry a valid proof for the same
+	// key. Checked before the consume, so a caller without the key cannot
+	// spend the token or trip reuse detection. With DPoP switched off on
+	// this server no proof validates, so a bound token is refused rather
+	// than downgraded to Bearer; the client signs in again.
+	boundJKT := refreshTokenBoundJKT(req.RefreshToken)
+	if boundJKT != "" && dpopJKT != boundJKT {
+		// Logged because this is also how a stolen bound token shows up:
+		// reuse detection never sees it, as the token is not spent.
+		s.logger.WarnContext(ctx, "refresh refused: DPoP key does not match the refresh token's binding",
+			"client_id", family.ClientID, "family_id", family.ID, "proof_present", dpopJKT != "")
+		span.RecordError(domain.ErrDPoPKeyMismatch)
+		span.SetStatus(codes.Error, "refresh token DPoP key mismatch")
+		s.recordDPoPMetric(ctx, domain.ErrDPoPKeyMismatch)
+		return nil, domain.ErrDPoPKeyMismatch
+	}
+
 	// 3. Atomically consume the refresh token (one conditional UPDATE, so
 	// concurrent presenters race safely). Reuse detection runs here; on
 	// reuse the family half commits on its own, then the JTI denylist is
@@ -625,16 +658,6 @@ func (s *TokenService) refreshToken(ctx context.Context, req input.RefreshTokenR
 		}
 	}
 
-	// 6. Validate DPoP proof if present (RFC 9449).
-	var dpopJKT string
-	if req.DPoPProof != "" {
-		jkt, dpopErr := s.validateDPoP(ctx, span, req.DPoPProof, req.HTTPMethod, req.HTTPURL, "")
-		if dpopErr != nil {
-			return nil, dpopErr
-		}
-		dpopJKT = jkt
-	}
-
 	// 7. Sign new access token via MintIssuer. Issuance row is
 	// inserted before the rotation tx — same audit/non-atomic split as
 	// ExchangeCode and as the legacy machine_tokens write. Token lifetimes
@@ -684,7 +707,7 @@ func (s *TokenService) refreshToken(ctx context.Context, req input.RefreshTokenR
 	}
 
 	// 10. Create rotated refresh token.
-	refreshPlain, err := s.createRefreshToken(ctx, span, family.ID, now, tokenCfg.RefreshTokenExpiry)
+	refreshPlain, err := s.createRefreshToken(ctx, span, family.ID, now, tokenCfg.RefreshTokenExpiry, boundJKT)
 	if err != nil {
 		return nil, err
 	}
@@ -967,9 +990,40 @@ func (s *TokenService) recordAgentTokenIssued(ctx context.Context, agentClaims *
 	s.agentIdentity.RecordIssued(ctx, len(agentClaims.AgentChain) > 0)
 }
 
-// createRefreshToken generates a random refresh token, hashes it, and stores it.
-func (s *TokenService) createRefreshToken(ctx context.Context, span trace.Span, familyID string, now time.Time, refreshExpiry time.Duration) (string, error) {
+// refreshJKTSeparator joins the random part of a refresh token to the DPoP
+// key thumbprint it is bound to. Neither part can contain it: both are
+// base64url.
+const refreshJKTSeparator = "."
+
+// refreshBindJKT returns the DPoP key thumbprint a new refresh token is bound
+// to. RFC 9449 §5 binds refresh tokens of public clients only; a confidential
+// client's refresh token is already sender-constrained by client
+// authentication.
+func refreshBindJKT(c *client.Client, dpopJKT string) string {
+	if c == nil || dpopJKT == "" || !c.IsPublic() {
+		return ""
+	}
+	return dpopJKT
+}
+
+// refreshTokenBoundJKT returns the DPoP key thumbprint carried by a refresh
+// token, or "" for an unbound token. The whole value, thumbprint included, is
+// what the store hashes, so the thumbprint cannot be altered or stripped
+// without the lookup failing.
+func refreshTokenBoundJKT(plain string) string {
+	if i := strings.LastIndex(plain, refreshJKTSeparator); i >= 0 {
+		return plain[i+len(refreshJKTSeparator):]
+	}
+	return ""
+}
+
+// createRefreshToken generates a random refresh token, hashes it, and stores
+// it. A non-empty boundJKT binds the token to that DPoP key (RFC 9449 §5).
+func (s *TokenService) createRefreshToken(ctx context.Context, span trace.Span, familyID string, now time.Time, refreshExpiry time.Duration, boundJKT string) (string, error) {
 	refreshPlain := crypto.GenerateRandomString(32)
+	if boundJKT != "" {
+		refreshPlain += refreshJKTSeparator + boundJKT
+	}
 	refreshHash := crypto.HashSHA256(refreshPlain)
 	rt := &token.RefreshToken{
 		ID:        crypto.GenerateRandomString(16),
@@ -1184,7 +1238,13 @@ func (s *TokenService) revokeFamilyOnReuse(ctx context.Context, span trace.Span,
 	// The detection happened whether or not the store lets us act on it.
 	s.metrics.RefreshTokenReuse.Add(ctx, 1)
 
-	familyRevoked, jtisDenylisted := s.runReuseHalves(ctx, span, refreshReuseTarget(rt))
+	// The revocation ignores the caller's cancellation: a replayer who drops
+	// the connection right after presenting the spent token must not be able
+	// to cancel the revocation and leave the family live. Bounded, as the
+	// audit write is.
+	revokeCtx, cancelRevoke := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelRevoke()
+	familyRevoked, jtisDenylisted := s.runReuseHalves(revokeCtx, span, refreshReuseTarget(rt))
 
 	// Only the family half decides the error: a live family (its current
 	// refresh token keeps rotating) outweighs the ≤ exp residue of a
@@ -1402,6 +1462,8 @@ func dpopRejectReason(err error) string {
 		return "nonce_required"
 	case errors.Is(err, domain.ErrDPoPNonceMismatch):
 		return "nonce_mismatch"
+	case errors.Is(err, domain.ErrDPoPKeyMismatch):
+		return "key_mismatch"
 	default:
 		return "unknown"
 	}

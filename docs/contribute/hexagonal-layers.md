@@ -57,7 +57,7 @@ start and which files to touch.
 | I want to add… | Start in | Touch these |
 |---|---|---|
 | A new public HTTP endpoint (OAuth/MCP) | `api/public/<area>/` | `handlers.go` + `routes.go` in that subtree, then an input port in `internal/ports/input/`, then a service in `internal/services/`, then wire it in `cmd/authserver/serve.go` |
-| A new admin endpoint | `api/admin/<area>/` | Same pattern as public; DTOs in `api/admin/dto.go` |
+| A new admin endpoint | `api/admin/` | Flat files per area (e.g. `resources.go`, `grants.go`); same pattern as public; DTOs in `api/admin/dto.go` |
 | A new OAuth grant type | `internal/ports/input/<grant>.go` | Port → service in `internal/services/<grant>.go` → dispatch arm in `api/public/oauth/handlers.go` → metadata in `api/public/wellknown/handlers.go` → feature gate in `internal/config/` |
 | A new upstream provider (OAuth/API-key/SA) | `internal/adapters/brokerproto/<name>/` | Adapter implements `output.BrokerProtocol`; register in `cmd/authserver/serve.go`; document in `docs/guides/upstream-providers/<name>.md` |
 | A new storage backend | `internal/adapters/<driver>/` | Implement every relevant `internal/ports/output/*` interface; add migration tree under `migrations/<driver>/`; wire in `cmd/authserver/serve.go` |
@@ -82,8 +82,8 @@ start and which files to touch.
   Cross-aggregate atomicity goes through a port that exposes a
   unit-of-work closure, not a transaction handle.
 - **Domain importing infrastructure** — `internal/domain/` must be
-  reachable from a fresh Go install with no external deps beyond the
-  standard library and `gofrs/uuid`. Anything else is wrong.
+  reachable from a fresh Go install with no dependencies beyond the
+  standard library. Anything else is wrong.
 - **The registry living in `internal/ports/`** — the brokerproto
   registry sits in `internal/brokerproto/`, not in
   `internal/ports/output/`, so the ports tree stays pure-interface. The

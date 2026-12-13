@@ -120,7 +120,7 @@ authserver-side state.
 
 | Mode | Where | Best for |
 |---|---|---|
-| **Admin UI** | `http://localhost:9001` (React SPA embedded in the AS binary) | Exploring, one-off setup, visual confirmation |
+| **Admin UI** | `http://localhost:9001/admin/ui/` (React SPA embedded in the AS binary) | Exploring, one-off setup, visual confirmation |
 | **CLI** | `authserver admin <subcommand>`, run with the server's configuration ([forms per deployment](../guides/operate/admin-cli.md#run-the-cli-against-the-servers-data)) | Local development, scripting, single-host operators |
 | **REST API** | `POST /admin/...` against `:9001` | CI/CD pipelines, infrastructure-as-code, multi-environment provisioning |
 
@@ -141,7 +141,7 @@ environment rather than the YAML, give the CLI the same variables.
 Each topology page presents the three modes as parallel self-contained
 sections so you never need to mix curl and CLI in the same walkthrough.
 Where a feature is **not** available in all three modes — federation
-provider config and the XAA issuer policy are YAML-only at v0.1.x — the
+provider config and the XAA knobs are YAML-only — the
 page calls that out explicitly at the top of its Configure section.
 
 For CLI and REST API field-level reference, see:

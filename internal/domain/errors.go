@@ -209,6 +209,10 @@ var (
 	// ErrDPoPReplay — DPoP proof jti has already been used.
 	ErrDPoPReplay = newError("invalid_dpop_proof", "DPoP proof jti has already been used")
 
+	// ErrDPoPKeyMismatch — the refresh token is bound to a DPoP key (RFC 9449
+	// §5) and the request carried no proof, or a proof for another key.
+	ErrDPoPKeyMismatch = newError("invalid_dpop_proof", "DPoP proof key does not match the key the refresh token is bound to")
+
 	// ErrDPoPInvalidProof — DPoP proof JWT is invalid (bad alg, htm, htu, iat, or ath).
 	ErrDPoPInvalidProof = newError("invalid_dpop_proof", "DPoP proof is invalid")
 

@@ -23,6 +23,7 @@
 5. [**Observability — Prometheus + OpenTelemetry**](observability-prometheus-otel.md) — scrape config, OTLP, suggested alerts.
 6. [**Backup & purge**](backup-and-purge.md) — `authserver purge` schedule + DB/keys backup. Day-2 not-optional.
 7. [**Hardened deployment**](hardened-deployment.md) — production-posture knobs (`oauth.require_scope`, `session.fail_closed`, …): what each defaults to, the trade-off, and the env var to flip.
+8. [**Upgrading to 0.2.5**](upgrading-to-0.2.5.md) — what to check before rolling it out (Helm admin Service, loopback dev admin port, upstream binding), no migration.
 
 ## Cross-cutting rules
 

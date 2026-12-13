@@ -37,12 +37,12 @@ jobs:
               "Authplane is **open source (AGPL-3.0) but not currently open to external code contributions** while we finalize our CLA strategy, so we're closing this PR automatically. This is about copyright provenance, not the quality of your change — please don't take it personally.",
               "",
               "You're very welcome to:",
-              "- 🐛 Report bugs via [issues](https://github.com/authplane/authserver/issues)",
-              "- 🔒 Report security issues via [SECURITY.md](https://github.com/authplane/authserver/blob/main/SECURITY.md)",
-              "- 💬 Ask questions in [discussions](https://github.com/authplane/authserver/discussions)",
+              "- 🐛 Report bugs via [issues](https://github.com/AuthPlane/authserver/issues)",
+              "- 🔒 Report security issues via [SECURITY.md](https://github.com/AuthPlane/authserver/blob/main/SECURITY.md)",
+              "- 💬 Ask questions in [discussions](https://github.com/AuthPlane/authserver/discussions)",
               "- 🍴 Fork and modify Authplane under the AGPL-3.0 license",
               "",
-              "See [CONTRIBUTING.md](https://github.com/authplane/authserver/blob/main/CONTRIBUTING.md) for the full policy.",
+              "See [CONTRIBUTING.md](https://github.com/AuthPlane/authserver/blob/main/CONTRIBUTING.md) for the full policy.",
             ].join("\n");
 
             await github.rest.issues.createComment({ owner, repo, issue_number, body });

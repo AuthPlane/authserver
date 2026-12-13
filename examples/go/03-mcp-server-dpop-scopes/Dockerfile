@@ -18,7 +18,7 @@ COPY server/ ./server/
 # CGO_ENABLED=0 produces a statically linked binary so distroless/static works.
 RUN CGO_ENABLED=0 go build -o /out/mcp-server ./server/
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 
 COPY --from=builder /out/mcp-server /usr/local/bin/mcp-server
 

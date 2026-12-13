@@ -23,7 +23,7 @@ dependencies = [
   # agent to produce DPoP signing material. It's a transitive dep of
   # `authlib` (which authplane-sdk pulls in) but we pin it explicitly
   # because agent.py imports `cryptography.hazmat.primitives` directly.
-  "cryptography>=42,<46",
+  "cryptography>=48,<51",
   # httpx is already a transitive dep of authplane-sdk, but pin it
   # explicitly because agent.py uses it directly to POST to the MCP server.
   "httpx>=0.27,<1",

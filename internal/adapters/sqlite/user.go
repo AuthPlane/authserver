@@ -88,6 +88,16 @@ func (s *UserStore) Create(ctx context.Context, u *user.User) error {
 	return nil
 }
 
+// LockForUpdate checks the user exists. SQLite has one writer: once the
+// caller's transaction has written, a concurrent insert waits for it and
+// then fails the foreign key to a deleted user; one that commits between
+// the transaction's first read and its first write makes that write fail
+// (SQLITE_BUSY_SNAPSHOT), so the caller's transaction fails closed.
+func (s *UserStore) LockForUpdate(ctx context.Context, id string) error {
+	_, err := s.GetByID(ctx, id)
+	return err
+}
+
 // GetByID implements output.UserStore.
 func (s *UserStore) GetByID(ctx context.Context, id string) (*user.User, error) {
 	ctx, span := s.tracer.Start(ctx, "SQLite.UserGetByID")
@@ -262,6 +272,25 @@ func (s *UserStore) Count(ctx context.Context) (int, error) {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return 0, fmt.Errorf("count users: %w", err)
+	}
+	return count, nil
+}
+
+// CountByProvider counts the users of one identity provider (used by the
+// startup check that refuses an upstream IdP switch).
+func (s *UserStore) CountByProvider(ctx context.Context, provider user.Provider) (int, error) {
+	ctx, span := s.tracer.Start(ctx, "SQLite.UserCountByProvider")
+	defer span.End()
+
+	start := time.Now()
+	var count int
+	err := dbOrTx(ctx, s.db).QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE provider = ?`, string(provider)).Scan(&count)
+	s.metrics.DBOperationDuration.Record(ctx, time.Since(start).Seconds(), dbAttrs("user_count_by_provider"))
+
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return 0, fmt.Errorf("count users by provider: %w", err)
 	}
 	return count, nil
 }

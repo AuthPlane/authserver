@@ -26,6 +26,7 @@ import (
 	"github.com/authplane/authserver/internal/domain"
 	"github.com/authplane/authserver/internal/observability"
 	"github.com/authplane/authserver/internal/ports/output"
+	"github.com/authplane/authserver/internal/ssrf"
 )
 
 var _ output.OIDCProvider = (*Provider)(nil)
@@ -123,9 +124,29 @@ type Option func(*Provider)
 
 // WithHTTPClient overrides the default SSRF-safe HTTP client.
 // Primarily used in tests where httptest.NewServer binds to 127.0.0.1.
+//
+// Redirects are never followed, whatever c's own policy: the client is copied
+// and its CheckRedirect replaced.
 func WithHTTPClient(c *http.Client) Option {
 	return func(p *Provider) {
-		p.httpClient = c
+		cc := *c
+		cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		p.httpClient = &cc
+	}
+}
+
+// WithAllowPrivateAddresses relaxes the SSRF address filter for every fetch
+// to the upstream IdP (discovery, JWKS, token, userinfo), so an IdP on
+// loopback, in a container network or inside the cluster can be reached.
+// Link-local addresses, where the cloud metadata endpoints are, stay
+// refused. It is the oidc.allow_private_addresses setting; serve warns while
+// it is on. The client is copied, so a client passed with WithHTTPClient is
+// never changed, and it keeps its timeout and still refuses redirects.
+func WithAllowPrivateAddresses() Option {
+	return func(p *Provider) {
+		cl := *p.httpClient
+		cl.Transport = newSSRFSafeTransport(ssrf.AllowPrivateExceptLinkLocal())
+		p.httpClient = &cl
 	}
 }
 
@@ -204,6 +225,14 @@ func (p *Provider) Validate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if isOAuth2(cfg) {
+		// Plain OAuth 2.0: configuration only, no network call (no discovery
+		// document or JWKS exists for such a provider).
+		if cfg.AuthorizationEndpoint == "" || cfg.TokenEndpoint == "" || cfg.UserinfoEndpoint == "" {
+			return errors.New("oidc protocol oauth2 needs authorization_endpoint, token_endpoint and userinfo_endpoint")
+		}
+		return nil
+	}
 	doc, err := p.discover(ctx, cfg.Issuer)
 	if err != nil {
 		return err
@@ -221,6 +250,9 @@ func (p *Provider) AuthorizationURL(ctx context.Context, state, nonce, codeChall
 	cfg, err := p.resolveConfig(ctx)
 	if err != nil {
 		return "", err
+	}
+	if isOAuth2(cfg) {
+		return authorizationURL(cfg, state, codeChallenge)
 	}
 	doc, err := p.discover(ctx, cfg.Issuer)
 	if err != nil {
@@ -266,6 +298,19 @@ func (p *Provider) ExchangeCode(ctx context.Context, code, nonce, codeVerifier s
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	if isOAuth2(cfg) {
+		span.SetAttributes(attribute.String("oidc.protocol", protocolOAuth2))
+		result, xerr := p.exchangeOAuth2(ctx, cfg, code, codeVerifier)
+		if xerr != nil {
+			span.RecordError(xerr)
+			span.SetStatus(codes.Error, xerr.Error())
+			return nil, xerr
+		}
+		span.SetAttributes(attribute.String("oidc.subject", result.Subject))
+		p.logger.InfoContext(ctx, "OIDC code exchange succeeded", "subject", result.Subject, "oidc.protocol", protocolOAuth2)
+		return result, nil
+	}
+	span.SetAttributes(attribute.String("oidc.protocol", "oidc"))
 	doc, err := p.discover(ctx, cfg.Issuer)
 	if err != nil {
 		span.RecordError(err)
@@ -304,6 +349,9 @@ func (p *Provider) GetUserInfo(ctx context.Context, accessToken string) (*output
 	cfg, err := p.resolveConfig(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if isOAuth2(cfg) {
+		return p.userinfoRequest(ctx, cfg, accessToken)
 	}
 	doc, err := p.discover(ctx, cfg.Issuer)
 	if err != nil {
@@ -605,15 +653,33 @@ func (p *Provider) exchangeCode(ctx context.Context, tokenEndpoint string, cfg o
 		return nil, fmt.Errorf("oidc client secret resolved to empty")
 	}
 
+	if cfg.TokenEndpointAuthMethod == authMethodPost {
+		// client_secret_post: credentials as form fields in the POST body,
+		// no Authorization header (RFC 6749 §2.3.1).
+		data.Set("client_secret", secret)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(data.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("build token request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetBasicAuth(cfg.ClientID, secret)
+	req.Header.Set("Accept", "application/json")
+	switch {
+	case cfg.TokenEndpointAuthMethod == authMethodPost:
+	case isOAuth2(cfg):
+		// client_secret_basic under oauth2: id and secret are form-urlencoded
+		// before the Basic encoding (RFC 6749 §2.3.1).
+		req.SetBasicAuth(url.QueryEscape(cfg.ClientID), url.QueryEscape(secret))
+	default:
+		// OIDC keeps the raw Basic credentials it has always sent, so an
+		// existing deployment's token request is unchanged.
+		req.SetBasicAuth(cfg.ClientID, secret)
+	}
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
+		p.logTransportError(ctx, "token", err)
+		err = redactURLError(err)
 		// Reaching the token endpoint failed (transport) — an infra problem,
 		// not bad credentials. In a typical callback discovery + JWKS are served
 		// from cache, so this POST is often the only live call to the IdP, which
@@ -622,23 +688,29 @@ func (p *Provider) exchangeCode(ctx context.Context, tokenEndpoint string, cfg o
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, errors.Join(domain.ErrOIDCUnavailable, fmt.Errorf("read token response: %w", err))
-	}
-
 	if resp.StatusCode != http.StatusOK {
 		p.logger.WarnContext(ctx, "OIDC token endpoint error",
 			"status", resp.StatusCode,
 		)
 		statusErr := fmt.Errorf("token endpoint returned status %d", resp.StatusCode)
-		if resp.StatusCode >= 500 {
-			// 5xx is the IdP being unavailable, not an auth failure → 500.
+		if resp.StatusCode >= 500 || (isOAuth2(cfg) && resp.StatusCode == http.StatusTooManyRequests) {
+			// 5xx (and, under oauth2, a rate limit) is the IdP being
+			// unavailable, not an auth failure → 500.
 			return nil, errors.Join(domain.ErrOIDCUnavailable, statusErr)
 		}
 		// 4xx (invalid_grant, invalid_client, …) is a genuine credential/auth
 		// failure → leave untagged so the handler renders 401.
 		return nil, statusErr
+	}
+
+	body, err := readLimited(resp.Body)
+	if err != nil {
+		// An oversized body is refused, never truncated (auth failure, 401);
+		// a broken read is tagged unavailable by readLimited.
+		return nil, fmt.Errorf("read token response: %w", err)
+	}
+	if isOAuth2(cfg) {
+		return parseOAuth2TokenResponse(body)
 	}
 
 	var tr tokenResponse

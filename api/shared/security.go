@@ -115,6 +115,12 @@ func CORSMiddleware(provider output.CORSConfigProvider, logger *slog.Logger) fun
 				h.Set("Vary", "Origin")
 			}
 
+			// Browser clients must be able to read the DPoP nonce the
+			// server hands out (RFC 9449 §8) and the Retry-After of a
+			// rate-limited answer; CORS hides every response header
+			// that is not safelisted unless it is exposed here.
+			h.Set("Access-Control-Expose-Headers", "DPoP-Nonce, WWW-Authenticate, Retry-After")
+
 			// Preflight.
 			if r.Method == http.MethodOptions {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")

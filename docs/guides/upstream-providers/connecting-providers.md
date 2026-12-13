@@ -81,16 +81,21 @@ Provider-specific deltas to the `config_data` block:
 
 CLI equivalent — verified against [`authserver admin provider create`](../../reference/cli.md#cli-admin-provider-create):
 
+`--config-data` takes the path of a JSON file, and `--display-name` is required:
+
 ```bash
+echo '{"client_id":"<from step 1>","client_secret_ref":"CONNECTOR_GITHUB_SECRET","authorize_url":"https://github.com/login/oauth/authorize","token_url":"https://github.com/login/oauth/access_token"}' > github-provider.json
 authserver admin provider create \
-  --slug github \
+  --slug github --display-name "GitHub" \
   --protocol oauth \
-  --config-data '{"client_id":"...","client_secret_ref":"CONNECTOR_GITHUB_SECRET","authorize_url":"...","token_url":"..."}'
+  --config-data ./github-provider.json
 ```
 
 > Already-seeded providers from YAML: `broker_providers:` in YAML is **only** applied when no provider with that slug exists. Subsequent edits in YAML do not propagate — update via `PATCH /admin/broker-providers/{id}` (verified against [http-admin-broker-providers-id-update](../../reference/http-api.md#http-admin-broker-providers-id-update)) or the Admin UI.
 
 ## Step 3: Expose the provider through a Broker resource
+
+Register the MCP server's client first (see [token-exchange-grant.md](token-exchange-grant.md#step-2-register-the-acting-client-with-the-token-exchange-grant-type)) and use the `client_id` it returns as `$MCP_CLIENT_ID`; `policy.exchange.allowed_client_ids` only accepts ids of existing clients.
 
 A [resource](../../concepts/glossary.md#glossary-resource) names the fine-grained scopes the AS may vend to MCP servers and the upstream scopes each maps to. Verified against [`POST /admin/resources`](../../reference/http-api.md#http-admin-resources-create):
 
@@ -108,7 +113,7 @@ curl -X POST http://localhost:9001/admin/resources \
     ],
     "policy": {
       "exchange": {
-        "allowed_client_ids": ["mcp-server-prod"]
+        "allowed_client_ids": ["$MCP_CLIENT_ID"]
       }
     }
   }'
@@ -153,7 +158,7 @@ curl -X POST http://localhost:9000/oauth/token \
   -d "subject_token_type=urn:ietf:params:oauth:token-type:access_token" \
   -d "resource=github" \
   -d "scope=repo" \
-  -d "client_id=mcp-server-prod" \
+  -d "client_id=$MCP_CLIENT_ID" \
   -d "client_secret=$MCP_SERVER_SECRET"
 ```
 

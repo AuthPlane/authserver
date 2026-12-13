@@ -29,6 +29,7 @@ type AdminService struct {
 	tokens        output.TokenStore
 	machineTokens output.MachineTokenStore  // optional — nil if client_credentials not configured
 	revocation    output.RevocationStore    // optional — nil if not available
+	issuances     output.IssuanceStore      // optional — nil if not available
 	txManager     output.TransactionManager // optional — nil if not available
 	audit         AuditRecorder
 	audits        output.AuditStore
@@ -57,6 +58,13 @@ func WithMachineTokenStore(s output.MachineTokenStore) AdminServiceOpt {
 // WithRevocationStore sets the revocation store for JTI blacklisting.
 func WithRevocationStore(s output.RevocationStore) AdminServiceOpt {
 	return func(a *AdminService) { a.revocation = s }
+}
+
+// WithUserIssuanceStore sets the issuance log, so revoking all of a user's
+// tokens (force-logout, forced deletion) revokes their Mint issuances too,
+// including tokens that have no refresh family, such as exchanged ones.
+func WithUserIssuanceStore(s output.IssuanceStore) AdminServiceOpt {
+	return func(a *AdminService) { a.issuances = s }
 }
 
 // WithTransactionManager sets the transaction manager for atomic multi-step operations.
@@ -421,6 +429,9 @@ func (s *AdminService) ReactivateClient(ctx context.Context, id string) error {
 		return fmt.Errorf("update client: %w", err)
 	}
 	s.logger.InfoContext(ctx, "client reactivated", "client_id", id)
+	if s.audit != nil {
+		s.audit.Record(ctx, audit.NewEvent(audit.ActionClientReactivated, "admin", id, "", ""))
+	}
 	return nil
 }
 
@@ -479,6 +490,17 @@ func (s *AdminService) DeleteClient(ctx context.Context, id string, force bool) 
 			)
 		}
 
+		// The access tokens of the client's families, of every status, are
+		// denylisted and their issuance rows marked before the families go:
+		// they are deleted with the client, and with them the record of
+		// which JTIs they issued. A family revoked earlier whose denylist
+		// write failed is covered too.
+		if s.revocation != nil {
+			if err := s.revocation.RevokeByClient(ctx, id); err != nil {
+				return fmt.Errorf("denylist client access tokens: %w", err)
+			}
+		}
+
 		// Delete the client.
 		if err := s.clients.Delete(ctx, id); err != nil {
 			return fmt.Errorf("delete client: %w", err)
@@ -508,6 +530,9 @@ func (s *AdminService) DeleteClient(ctx context.Context, id string, force bool) 
 
 // --- Tokens ---
 
+// maxTokenListLimit bounds one page of ListTokens.
+const maxTokenListLimit = 500
+
 // ListTokens implements input.AdminPort.
 func (s *AdminService) ListTokens(ctx context.Context, filter input.TokenFilter) (*input.TokenListResponse, error) {
 	ctx, span := s.tracer.Start(ctx, "AdminService.ListTokens")
@@ -516,6 +541,11 @@ func (s *AdminService) ListTokens(ctx context.Context, filter input.TokenFilter)
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
+	}
+	// The admin handler refuses more than 500; this keeps any other caller
+	// from sizing the slice below from an unbounded value.
+	if limit > maxTokenListLimit {
+		limit = maxTokenListLimit
 	}
 
 	tokens := make([]input.TokenView, 0, limit)
@@ -774,34 +804,59 @@ func (s *AdminService) DeleteUser(ctx context.Context, id string, force bool) er
 	defer span.End()
 	span.SetAttributes(attribute.String("user_id", id), attribute.Bool("force", force))
 
-	// The entire check-revoke-delete flow runs inside a transaction to prevent
-	// TOCTOU races where tokens are created between the count and the delete.
-	doDelete := func(ctx context.Context) error {
-		// Verify user exists.
+	// Forced: revoke the user's tokens first, with the family revocation
+	// committed on its own (see revokeUserTokens), so refreshes in flight
+	// fail rather than mint after the families were revoked.
+	var families, issuances int
+	if force {
 		if _, err := s.users.GetByID(ctx, id); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
 			return err
 		}
+		var err error
+		if families, issuances, err = s.revokeUserTokens(ctx, id); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			s.auditPartialRevocation(ctx, id, families, issuances, " delete=failed")
+			return err
+		}
+	}
 
-		// Check for active token families.
+	// Then check, revoke whatever was issued since, and delete in one
+	// transaction, so a refresh family created between the check and the
+	// delete cannot outlive the user: deleting the user cascades its
+	// families and their tracked JTIs away, so they are blacklisted (by
+	// user) before. A non-forced delete of a user with no active family
+	// still revokes the user's issuances and tracked JTIs. What the lock
+	// does not hold back is a write with no foreign key to the user -- an
+	// issuance minted by a token exchange or a jwt-bearer grant while the
+	// transaction runs -- which can outlive it until its exp.
+	// txFamilies and txIssuances are what the transaction revoked; they
+	// count only once it commits (a rolled-back revocation revoked nothing).
+	var txFamilies, txIssuances int
+	doDelete := func(ctx context.Context) error {
+		// First, the user's row lock, before the active-family check: a
+		// code redemption or CIBA poll that would create a refresh family
+		// for the user (its foreign key to the user) waits for this
+		// transaction and then fails its reference to the deleted user,
+		// instead of creating a family the check did not see or the
+		// revocation below did not reach.
+		if err := s.users.LockForUpdate(ctx, id); err != nil {
+			return err
+		}
 		_, activeCount, err := s.tokens.ListFamilies(ctx, output.FamilyFilter{UserID: id, Status: "active", Limit: 1})
 		if err != nil {
 			return fmt.Errorf("count user tokens: %w", err)
 		}
-
 		if activeCount > 0 && !force {
 			return domain.ErrUserHasActiveTokens
 		}
-
-		// If force, revoke all tokens first.
-		if activeCount > 0 {
-			count, err := s.tokens.RevokeByUserID(ctx, id)
-			if err != nil {
-				return fmt.Errorf("revoke user tokens: %w", err)
-			}
-			s.logger.InfoContext(ctx, "force-revoked user tokens", "user_id", id, "count", count)
+		f, i, err := s.revokeUserTokens(ctx, id)
+		txFamilies, txIssuances = f, i
+		if err != nil {
+			return err
 		}
-
-		// Delete the user.
 		if err := s.users.Delete(ctx, id); err != nil {
 			return fmt.Errorf("delete user: %w", err)
 		}
@@ -812,18 +867,35 @@ func (s *AdminService) DeleteUser(ctx context.Context, id string, force bool) er
 	if s.txManager != nil {
 		err = s.txManager.WithTransaction(ctx, doDelete)
 	} else {
+		// No transaction: each step committed on its own.
 		err = doDelete(ctx)
+		families, issuances = families+txFamilies, issuances+txIssuances
 	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
+		// A forced delete committed its revocation before the delete
+		// failed: the user's tokens are revoked although the user is not
+		// deleted, which the trail records as the force-logout it was --
+		// even when the request that asked for it is gone.
+		if force && s.audit != nil {
+			s.audit.Record(context.WithoutCancel(ctx), audit.NewEvent(audit.ActionForceLogout, "admin", "", "",
+				fmt.Sprintf("user=%s revoked=%d issuances=%d delete=failed", id, families, issuances)))
+		}
 		return err
+	}
+	if s.txManager != nil {
+		families, issuances = families+txFamilies, issuances+txIssuances
 	}
 
 	if s.audit != nil {
-		s.audit.Record(ctx, audit.NewEvent(audit.ActionUserDeleted, "admin", "", "", fmt.Sprintf("user=%s force=%v", id, force)))
+		// Recorded even when the request that asked for it is gone: the
+		// user is.
+		s.audit.Record(context.WithoutCancel(ctx), audit.NewEvent(audit.ActionUserDeleted, "admin", "", "",
+			fmt.Sprintf("user=%s force=%v revoked=%d issuances=%d", id, force, families, issuances)))
 	}
-	s.logger.InfoContext(ctx, "user deleted", "user_id", id, "force", force)
+	s.logger.InfoContext(ctx, "user deleted", "user_id", id, "force", force,
+		"families_revoked", families, "issuances_revoked", issuances)
 
 	return nil
 }
@@ -879,6 +951,9 @@ func (s *AdminService) EnableUser(ctx context.Context, id string) error {
 		span.SetStatus(codes.Error, err.Error())
 		return fmt.Errorf("update user: %w", err)
 	}
+	if s.audit != nil {
+		s.audit.Record(ctx, audit.NewEvent(audit.ActionUserEnabled, "admin", "", "", "user="+id))
+	}
 	s.logger.InfoContext(ctx, "user enabled", "user_id", id)
 	return nil
 }
@@ -898,48 +973,76 @@ func (s *AdminService) ForceLogoutUser(ctx context.Context, id string) (int, err
 		return 0, err
 	}
 
-	// Collect active family IDs so we can blacklist tracked access-token JTIs.
-	var familyIDs []string
-	if s.revocation != nil {
-		families, _, err := s.tokens.ListFamilies(ctx, output.FamilyFilter{
-			UserID: id,
-			Status: "active",
-			Limit:  500,
-		})
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			return 0, fmt.Errorf("list user token families: %w", err)
-		}
-		for i := range families {
-			familyIDs = append(familyIDs, families[i].ID)
-		}
-	}
-
-	// Revoke all token families for this user.
-	count, err := s.tokens.RevokeByUserID(ctx, id)
+	// Not in a transaction: revokeUserTokens's first step must commit before
+	// the blacklist runs (see there). A failure is returned; the call is
+	// safe to repeat.
+	count, issuanceCount, err := s.revokeUserTokens(ctx, id)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
-		return 0, fmt.Errorf("revoke user tokens: %w", err)
-	}
-
-	// Also blacklist tracked access-token JTIs for each revoked family.
-	if s.revocation != nil {
-		for _, familyID := range familyIDs {
-			if err := s.revocation.RevokeByFamily(ctx, familyID); err != nil {
-				s.logger.WarnContext(ctx, "failed to blacklist family JTIs during force logout",
-					"family_id", familyID, "error", err)
-			}
-		}
+		s.auditPartialRevocation(ctx, id, count, issuanceCount, "")
+		return 0, err
 	}
 
 	if s.audit != nil {
-		s.audit.Record(ctx, audit.NewEvent(audit.ActionForceLogout, "admin", "", "", fmt.Sprintf("user=%s revoked=%d", id, count)))
+		s.audit.Record(context.WithoutCancel(ctx), audit.NewEvent(audit.ActionForceLogout, "admin", "", "",
+			fmt.Sprintf("user=%s revoked=%d issuances=%d", id, count, issuanceCount)))
 	}
-	s.logger.InfoContext(ctx, "user force-logged out", "user_id", id, "tokens_revoked", count)
+	s.logger.InfoContext(ctx, "user force-logged out", "user_id", id, "tokens_revoked", count,
+		"issuances_revoked", issuanceCount)
 
 	return count, nil
+}
+
+// auditPartialRevocation records a revocation of the user's tokens that
+// failed part-way after committing some of it -- the families revoked by
+// its first step -- as the force-logout it partly was, marked
+// incomplete=true (suffix adds to the detail). Nothing counted, nothing
+// recorded (a blacklist step that committed rows for families revoked
+// earlier is not counted). Recorded even when the request that asked for it is gone.
+func (s *AdminService) auditPartialRevocation(ctx context.Context, id string, families, issuances int, suffix string) {
+	if s.audit == nil || families+issuances == 0 {
+		return
+	}
+	s.audit.Record(context.WithoutCancel(ctx), audit.NewEvent(audit.ActionForceLogout, "admin", "", "",
+		fmt.Sprintf("user=%s revoked=%d issuances=%d incomplete=true%s", id, families, issuances, suffix)))
+}
+
+// revokeUserTokens revokes every token of the user in the stores, where
+// every server reads them, and returns the number of refresh families it
+// revoked and of issuances. The order is the point:
+//
+//  1. the user's refresh families are revoked by one statement that commits
+//     on its own (outside any transaction): from then on a refresh in flight
+//     sees its family revoked at its re-check and returns nothing;
+//  2. every access-token JTI tracked for any family of the user -- whatever
+//     the family's status, so one revoked earlier whose JTIs were never
+//     blacklisted is covered too -- is blacklisted by one statement, after
+//     step 1, so a JTI tracked by a refresh that saw its family active is
+//     already there to blacklist;
+//  3. the user's Mint issuances, and the tokens exchanged from them, are
+//     revoked.
+//
+// Each step is idempotent and set-based, so a failure is returned and the
+// whole call is safe to retry; no step waits on the user's family count.
+// On a failure the counts are what the steps before it revoked.
+// Called inside a transaction (deletion), the steps join it.
+func (s *AdminService) revokeUserTokens(ctx context.Context, userID string) (families, issuances int, err error) {
+	families, err = s.tokens.RevokeByUserID(ctx, userID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("revoke user tokens: %w", err)
+	}
+	if s.revocation != nil {
+		if err = s.revocation.RevokeByUser(ctx, userID); err != nil {
+			return families, 0, fmt.Errorf("blacklist user access tokens: %w", err)
+		}
+	}
+	if s.issuances != nil {
+		if issuances, err = s.issuances.RevokeBySubject(ctx, userID); err != nil {
+			return families, 0, fmt.Errorf("revoke user issuances: %w", err)
+		}
+	}
+	return families, issuances, nil
 }
 
 // --- Audit ---

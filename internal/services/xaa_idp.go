@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/authplane/authserver/internal/crypto"
+	"github.com/authplane/authserver/internal/domain/audit"
 	"github.com/authplane/authserver/internal/domain/idp"
 	"github.com/authplane/authserver/internal/observability"
 	"github.com/authplane/authserver/internal/ports/input"
@@ -108,6 +109,7 @@ func (s *XAAIDPService) RegisterIDP(ctx context.Context, req input.RegisterIDPRe
 		return nil, err
 	}
 
+	s.recordAudit(ctx, audit.ActionXAAIDPRegistered, "idp="+entity.ID+" issuer="+entity.Issuer)
 	s.logger.InfoContext(ctx, "trusted IdP registered", "idp_id", entity.ID, "issuer", entity.Issuer)
 	s.metrics.XAAIDPOperationsTotal.Add(ctx, 1, otelmetric.WithAttributes(
 		attribute.String("operation", "register"),
@@ -169,6 +171,7 @@ func (s *XAAIDPService) UpdateIDP(ctx context.Context, id string, req input.Upda
 		return nil, err
 	}
 
+	s.recordAudit(ctx, audit.ActionXAAIDPUpdated, fmt.Sprintf("idp=%s enabled=%t", id, existing.Enabled))
 	s.logger.InfoContext(ctx, "trusted IdP updated", "idp_id", id)
 	return existing, nil
 }
@@ -195,6 +198,7 @@ func (s *XAAIDPService) DeleteIDP(ctx context.Context, id string) error {
 	// Invalidate JWKS cache for this issuer.
 	_ = s.jwksCache.InvalidateCache(ctx, existing.Issuer)
 
+	s.recordAudit(ctx, audit.ActionXAAIDPDeleted, "idp="+id+" issuer="+existing.Issuer)
 	s.logger.InfoContext(ctx, "trusted IdP deleted", "idp_id", id, "issuer", existing.Issuer)
 	s.metrics.XAAIDPOperationsTotal.Add(ctx, 1, otelmetric.WithAttributes(
 		attribute.String("operation", "delete"),
@@ -229,4 +233,13 @@ func (s *XAAIDPService) RefreshKeys(ctx context.Context, id string) error {
 
 	s.logger.InfoContext(ctx, "IdP JWKS refreshed", "idp_id", id, "issuer", existing.Issuer)
 	return nil
+}
+
+// recordAudit writes an admin audit row for a trusted-IdP change. A trusted
+// IdP decides who can mint tokens through the jwt-bearer grant, so every
+// change to the set must leave a trail.
+func (s *XAAIDPService) recordAudit(ctx context.Context, action audit.Action, detail string) {
+	if s.audit != nil {
+		s.audit.Record(ctx, audit.NewEvent(action, "admin", "", "", detail))
+	}
 }

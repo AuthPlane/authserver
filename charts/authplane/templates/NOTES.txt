@@ -4,7 +4,7 @@ Authplane MCP Authorization Server has been deployed.
 
 WARNING: config.server.issuer is not set!
   You MUST set this to your external URL for OAuth to work correctly.
-  Example: helm upgrade {{ .Release.Name }} authplane --set config.server.issuer=https://auth.example.com
+  Example: helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reuse-values --set config.server.issuer=https://auth.example.com
 
 {{- end }}
 
@@ -62,10 +62,10 @@ WARNING: SQLite storage without persistence enabled!
 
 {{- end }}
 
-NOTE: Liveness/readiness probes hit /.well-known/oauth-authorization-server,
-  which is a static metadata endpoint. It does NOT exercise the database or
-  the signing key store, so a pod can be reported "ready" while its backing
-  store is unreachable. Pair with PodDisruptionBudget + a real DB monitor.
+NOTE: Liveness and readiness probes hit /livez, which checks only that the
+  process serves HTTP. That is deliberate: a database outage must not restart
+  pods or pull them out of the Service (JWKS and discovery keep working).
+  GET /ready and GET /health ping the database; point an uptime check at one.
 
 OAuth Endpoint:
 {{- if .Values.ingress.enabled }}
@@ -80,9 +80,9 @@ OAuth Endpoint:
 Admin API:
 {{- if .Values.adminIngress.enabled }}
   {{- range .Values.adminIngress.hosts }}
-  https://{{ .host }}
+  https://{{ .host }}/admin/ui/
   {{- end }}
 {{- else }}
-  kubectl port-forward svc/{{ include "authplane.fullname" . }} {{ .Values.service.adminPort }}:{{ .Values.service.adminPort }}
-  http://localhost:{{ .Values.service.adminPort }}/admin
+  kubectl port-forward svc/{{ include "authplane.fullname" . }}-admin {{ .Values.service.adminPort }}:{{ .Values.service.adminPort }}
+  http://localhost:{{ .Values.service.adminPort }}/admin/ui/
 {{- end }}

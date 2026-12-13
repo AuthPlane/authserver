@@ -1075,3 +1075,29 @@ func TestAdmin_CreateClient_GrantsProviderError_Rejected(t *testing.T) {
 		t.Fatalf("expected wrapped errGrantsUnavailable, got %v", err)
 	}
 }
+
+// Force-deleting a client denylists the access tokens its families issued:
+// the families are deleted with the client, and with them the only record
+// of those JTIs, so they must be denylisted first.
+func TestAdmin_DeleteClient_Force_DenylistsFamilyAccessTokens(t *testing.T) {
+	setup := newAdminTestSetup(t)
+	ctx := context.Background()
+	c := setup.createTestClient(t)
+	family := &token.Family{
+		ID: crypto.GenerateRandomString(16), ClientID: c.ID, UserID: "test-user",
+		Scope: "tools/query", Status: token.FamilyActive, CreatedAt: time.Now().UTC(),
+	}
+	setup.createTokenFamily(t, ctx, family)
+	jti := "jti-" + crypto.GenerateRandomString(8)
+	if err := setup.stores.Stores.Revocation.TrackJTI(ctx, jti, family.ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("track jti: %v", err)
+	}
+
+	if err := setup.adminSvc.DeleteClient(ctx, c.ID, true); err != nil {
+		t.Fatalf("force delete: %v", err)
+	}
+	revoked, err := setup.stores.Stores.Revocation.IsRevoked(ctx, jti)
+	if err != nil || !revoked {
+		t.Errorf("access token of the deleted client's family: revoked = %v, %v; want denylisted", revoked, err)
+	}
+}

@@ -9,7 +9,7 @@ metadata:
 spec:
   containers:
     - name: wget
-      image: busybox:1.37
+      image: {{ printf "%s:%s" .Values.waitImage.repository .Values.waitImage.tag | quote }}
       command:
         - wget
         - --spider

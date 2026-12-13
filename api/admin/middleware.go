@@ -1,9 +1,11 @@
 package admin
 
 import (
+	"context"
 	"crypto/subtle"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // AuthWrapper wraps an HTTP handler with an auth gate. *apiKeyMiddleware
@@ -60,4 +62,38 @@ func extractBearerToken(r *http.Request) string {
 		return ""
 	}
 	return auth[7:]
+}
+
+// adminMutationTimeout bounds an authenticated admin request that changes
+// state, once it no longer inherits the client's cancellation. The admin
+// server's adminReadTimeout keeps at least half of it for the work itself.
+const (
+	adminMutationTimeout = time.Minute
+	adminReadTimeout     = 30 * time.Second
+	adminIdleTimeout     = 120 * time.Second // when admin.idle_timeout is not set
+)
+
+// detachedMutations runs every authenticated request that may change state
+// on a context the client cannot cancel. A client that disconnects while a
+// change is being written must not leave it committed but unrecorded: a
+// store reports a write whose context was canceled as failed even when the
+// database had committed it (the commit acknowledgement is never read), and
+// the service then skips its audit row. Reads keep the request's context.
+type detachedMutations struct {
+	inner AuthWrapper
+}
+
+// Wrap authenticates with the inner wrapper first, so an unauthenticated
+// request is never detached.
+func (d detachedMutations) Wrap(next http.Handler) http.Handler {
+	return d.inner.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), adminMutationTimeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	}))
 }

@@ -128,7 +128,7 @@ Run the token-exchange call from your agent. The actor MCP resolves through `pol
 | Token exchange returns `invalid_grant`, audit row shows `reason=agent_attestation_unknown_actor` | The calling `client_id` is not in any Resource's `runtime.client_ids` | Add it: `authserver admin resource runtime-client add --slug <actor-mcp> --client-id <caller>` |
 | Same call works when a fronting link is present and breaks when removed | The fronting link was masking missing `runtime.client_ids` config | Configure `runtime.client_ids` so dispatch stands on its own; fronting then handles only its actual job (operator-vouching across hops) |
 | Audit log warning: `resolved actor MCP via deprecated slug==client_id convention` | The legacy slug-match fallback fired (one-release deprecation window) | Configure `runtime.client_ids` explicitly — the fallback will be removed |
-| `403` from the admin API when listing runtime clients | Missing or wrong `AUTHPLANE_ADMIN_API_KEY` | Check the env var and that you're hitting the admin port (`:9001`), not the public port |
+| `401` from the admin API when listing runtime clients | Missing or wrong `AUTHPLANE_ADMIN_API_KEY` | Check the env var and that you're hitting the admin port (`:9001`), not the public port |
 | Empty `runtime.client_ids` rejects calls you expected to allow | Default-deny semantics: empty = no one. Different from `exchange.allowed_client_ids`, where empty = any client exchanging its **own** token (delegating another client's token needs an entry in one list or the other) | Populate the list explicitly; the default is deliberate |
 
 ## See also

@@ -178,7 +178,10 @@ operator-supplied config from naming arbitrary process env vars
 (`PATH`, `AWS_*`, …) and having the adapter return their values as a
 "client secret". Pick `CONNECTOR_*` for upstream OAuth apps,
 `AUTHPLANE_VAULT_*` for vault-managed secrets — anything else fails
-at vend time with `errSecretLookup: invalid env var name`.
+at vend time with `errSecretLookup: invalid env var name`. The server's own Vault settings (`AUTHPLANE_VAULT_TOKEN`,
+`AUTHPLANE_VAULT_APPROLE_SECRET_ID` and the other `AUTHPLANE_VAULT_*`
+names in [env-vars.md](../reference/env-vars.md)) are refused too, so they
+can never be sent to a provider's `token_url`.
 
 **Google requires `extra_auth_params` for refresh tokens.** Google
 only issues a `refresh_token` when the authorize URL carries
@@ -188,6 +191,36 @@ no refresh token, and `CompleteConnect` fails with
 `oauth upstream did not return a refresh_token`. The snippets below
 set both — drop them only if you've confirmed your upstream issues
 refresh tokens unconditionally.
+
+### A provider on a private network
+
+Every call the server makes to a provider (the code exchange on
+`/connect/{provider}/callback`, the refresh on each vend, and revoke) goes
+through the outbound address guard. By default a provider whose token or
+revoke URL is, or resolves to, a loopback, RFC 1918, CGNAT or other private
+address is refused: the connect callback fails with
+`oauth: URL points to a non-routable address` (an IP in the URL) or
+`ssrf: blocked connection to private IP` (a name that resolves to one), and
+no connection is stored.
+
+To connect a service you host yourself (GitLab, Jira Data Center, an
+internal OAuth server), turn on `connect.allow_private_addresses`:
+
+```yaml
+connect:
+  allow_private_addresses: true
+```
+
+```bash
+AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES=true
+```
+
+Link-local addresses, where the cloud metadata endpoint lives
+(`169.254.169.254`), stay refused. The setting covers both the `oauth` and
+`service_account` protocols and is allowed with a production
+`server.issuer`, since provider URLs come from admin configuration and never
+from a caller; `serve` logs a warning while it is on. See
+[the hardened deployment guide](../guides/deploy/hardened-deployment.md#broker-providers-on-a-private-network-connectallow_private_addresses).
 
 ### Via Admin UI (`http://localhost:9001`)
 

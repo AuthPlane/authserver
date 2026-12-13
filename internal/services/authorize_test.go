@@ -350,6 +350,32 @@ func TestAuthorize_RequireScope_MissingScope_Rejected(t *testing.T) {
 	}
 }
 
+// A whitespace-only scope names no scope token, so it takes the omitted-scope
+// branch: refused under require_scope=true instead of reaching a consent
+// screen with nothing on it.
+func TestAuthorize_RequireScope_WhitespaceScope_Rejected(t *testing.T) {
+	for _, blank := range []string{" ", "   ", "\t", " \t "} {
+		stores := testdata.SetupTestStores(t)
+		seedMintResource(t, stores, "mcp-rs-blank", "RS Blank", "https://mcp.example.com",
+			resource.Scope{Name: "tools/query", Description: "Query"},
+		)
+		svc := services.NewAuthorizeService(
+			stores.Client, stores.Session, stores.ConsentGrant,
+			nil, newTestRegistry(stores),
+			static.NewOAuthConfigProvider(output.OAuthConfig{RequireScope: true}),
+			testObs(),
+		)
+		c := createTestClient(t, &testdata.TestHelper{Stores: stores})
+		req := validAuthorizeRequest(c)
+		req.Scope = blank
+
+		_, err := svc.StartAuthorization(context.Background(), req)
+		if !errors.Is(err, domain.ErrInvalidScope) {
+			t.Errorf("scope %q under require_scope=true: err = %v, want ErrInvalidScope", blank, err)
+		}
+	}
+}
+
 // failingOAuthConfigProvider always errors, to assert authorize fails closed on
 // an OAuth config-resolution error (only reachable when scope is absent).
 type failingOAuthConfigProvider struct{ err error }

@@ -142,3 +142,21 @@ func TestSetup_BackwardCompat(t *testing.T) {
 		t.Fatal("Setup should populate Metrics")
 	}
 }
+
+// The Prometheus provider must come up for real. When the semconv package
+// this code imports and the one the OpenTelemetry SDK uses name different
+// schema URLs, the resource merge fails and New falls back to a no-op meter
+// without returning an error: /metrics then answers 404. An OpenTelemetry
+// bump must move the semconv import with it.
+func TestNew_PrometheusProviderServesMetrics(t *testing.T) {
+	p, shutdown, err := New(context.Background(), config.ObservabilityConfig{
+		Metrics: config.MetricsConfig{Provider: "prometheus", Path: "/metrics"},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = shutdown(context.Background()) })
+	if p.PrometheusHandler() == nil {
+		t.Fatal("prometheus provider fell back to a no-op meter (semconv schema URL mismatch with the OpenTelemetry SDK?)")
+	}
+}

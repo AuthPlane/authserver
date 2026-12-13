@@ -30,9 +30,9 @@ Source-of-truth defaults: `internal/config/loader.go` (the `DefaultTokenExpiry`,
 
 | Operator action | Immediate effect | Tokens that survive |
 |---|---|---|
-| `admin user force-logout` (`user.force_logout`) | Every token-family for the user → `revoked`; refresh tokens unusable | In-flight access tokens valid until `exp` (max 15 min default) |
-| `admin client revoke` (`client.revoked`) | Client deactivated; existing families revoked | In-flight access tokens until `exp` |
-| `admin client suspend` (`client.suspended`) | New issuance blocked | Every previously issued token until `exp`; refresh tokens still rotate |
+| `admin user force-logout` (`user.force_logout`), and `admin user delete --force` | Every token-family for the user → `revoked`; refresh tokens unusable; every access-token JTI tracked for any of the user's families denylisted (whatever the family's status); the user's Mint issuances, and every token exchanged from them, revoked — introspection reports all of them inactive at once, from any process (the CLI included) | Access tokens until `exp` for resource servers that verify JWTs locally; until its `exp`, a token with no issuance row and no family — exchanged without a `resource`, or a jwt-bearer token requested without a `resource` or whose resource did not resolve — and an access token whose JTI could not be tracked when it was issued (tracking is best-effort) if it has no issuance row either. Force-logout does not stop new sign-ins: an authorization code issued before it can still be redeemed, and the user's sign-in session cookie still authorizes — disable the user (`PATCH /admin/users/{id}/disable`) as well to keep them out. A delete holds back a code redemption or backchannel poll that would create a refresh family while it runs, but not a token minted in that moment by a token exchange or a jwt-bearer grant: that one lives until its `exp` |
+| `PATCH /admin/clients/{id}/revoke` (`client.revoked`) | Client deactivated; existing families revoked | In-flight access tokens until `exp` |
+| `PATCH /admin/clients/{id}/suspend` (`client.suspended`) | New issuance blocked | Every previously issued token until `exp`; refresh tokens still rotate |
 | `admin grant revoke-consent` (`consent_grant.revoked_admin`) | Soft-delete grant; cascade revokes every live Mint issuance minted under it — the client's own and every token exchanged from them, at any depth (`parent_jti` is followed to the leaves); the client's refresh families for the resource are revoked and their access-token JTIs denylisted; introspection reports all of them inactive and a revoked token is refused as a `subject_token` | In-flight tokens until `exp` for resource servers that verify locally; a few more if a cascade half failed (audit row carries `cascade=failed` / `family_cascade=failed`); an authorization code issued before the revoke can still be redeemed within its 10-minute life, and what it mints is not reached until the grant is revoked again |
 | `admin grant revoke-broker` (`broker_grant.revoked_admin`) | Soft-delete broker grant; **no issuance cascade** | Already-vended upstream tokens (NOT AS-revocable) |
 | `admin issuance revoke` (`issuance.revoked_admin`) | One issuance row marked revoked; introspection reports that JTI inactive and the token is refused as a `subject_token` at `/oauth/token` | Until `exp` if the MCP only does local-verify. Tokens already exchanged **from** it are not reached by a single-issuance revoke — revoke the consent grant for that |
@@ -78,7 +78,9 @@ sum(rate(authserver_refresh_token_reuse_total[5m])) > 0.1
 
 Non-zero for ≥ 5 minutes → real campaign or buggy client. See [Incident runbook → Refresh-token reuse burst](incident-runbook.md#incident-refresh-token-reuse-burst).
 
-### Refresh tokens never carry a `cnf.jkt`
+### Refresh tokens and DPoP
+
+**Refresh tokens of public clients are bound to the DPoP key** (RFC 9449 §5). When a public client (no client secret) gets its refresh token with a DPoP proof, every refresh must carry a valid proof for the same key; a request with no proof or another key's proof is refused with `invalid_dpop_proof`, and the refresh token stays usable by the key holder. The rotated refresh token keeps the binding. Refresh tokens of confidential clients are not key-bound, because client authentication already constrains them; their access tokens follow the proof sent with each refresh. Refresh tokens issued before 0.2.5, or without a proof, stay unbound. If you turn `dpop.enabled` off, bound refresh tokens can no longer be used and those clients sign in again.
 
 DPoP binds **access tokens**, not refresh tokens. A stolen refresh token alone produces a fresh access token without the DPoP key — but the moment the next refresh hits the AS, the reuse detector fires. Defense-in-depth: the access token still requires a valid DPoP proof at every protected-resource call.
 
@@ -161,22 +163,22 @@ All names below come from `internal/observability/metrics.go`. Use them verbatim
 | `authserver_auth_code_reuse_total` | `AuthCodeReuse` in `metrics.go` | **Critical alert on `{verifier="valid"}`** — the replayer held the verifier and the client_id: a captured request, a code someone else burned first, or the legitimate client re-submitting its own exchange (see the three stories above). `{verifier="invalid"}` is noise-grade: a spent code was replayed by someone who could not have redeemed it. |
 | `authserver_token_issuance_duration_seconds` | `TokenIssuanceDuration` in `metrics.go` | Latency budget; tail spikes → DB contention. |
 | `authserver_key_rotation_total` | `KeyRotationTotal` in `metrics.go` | Unexpected increment → unauthorised rotation. |
-| `authserver_upstream_token_issued_total` | `UpstreamTokenIssuedTotal` in `metrics.go` | Broker-dispatch volume per upstream provider. |
-| `authserver_upstream_token_refresh_total` | `UpstreamTokenRefreshTotal` in `metrics.go` | Background upstream refreshes; flat-zero may mean upstream secrets expired. |
+| `authserver_upstream_token_issued_total` | `UpstreamTokenIssuedTotal` in `metrics.go` | **Not recorded yet; always 0.** Broker-dispatch volume per upstream provider. |
+| `authserver_upstream_token_refresh_total` | `UpstreamTokenRefreshTotal` in `metrics.go` | **Not recorded yet; always 0.** Background upstream refreshes. |
 | `authplane_dpop_proofs_validated_total` | `DPoPProofsValidated` in `metrics.go` | DPoP adoption gauge. |
 | `authplane_dpop_proofs_rejected_total` | `DPoPProofsRejected` in `metrics.go` | Reject rate; sustained non-zero → replay attempt or clock skew. |
 | `authplane_token_exchange_total` | `TokenExchangeTotal` in `metrics.go` | RFC 8693 volume; baseline for delegation-heavy deployments. |
 | `authplane_token_exchange_denied_total` | `TokenExchangeDenied` in `metrics.go` | Denied exchanges; chain-depth, allowlist, scope-coverage failures. |
 | `authplane_client_credentials_issued_total` | `ClientCredentialsIssued` in `metrics.go` | Machine-token issuance baseline. |
-| `authserver_active_clients` | `ActiveClients` in `metrics.go` | Gauge; mutation by `client.created_admin` / `client.deleted`. |
-| `authserver_active_token_families` | `ActiveTokenFamilies` in `metrics.go` | Gauge. Families are never purged today, so growth is expected, not a fault. |
+| `authserver_active_clients` | `ActiveClients` in `metrics.go` | **Not recorded yet; always 0.** Gauge; mutation by `client.created_admin` / `client.deleted`. |
+| `authserver_active_token_families` | `ActiveTokenFamilies` in `metrics.go` | **Not recorded yet; always 0.** Gauge. Families are never purged today, so growth is expected, not a fault. |
 | `authserver_introspection_total` | `IntrospectionTotal` in `metrics.go` | Reverse-validation volume; non-zero only if resource servers do real-time revocation checks. |
 
 ## Verify
 
 ```bash
 # Pull current values for the high-value counters
-curl -s http://localhost:9000/metrics \
+curl -s http://localhost:9001/metrics \
   | grep -E '^authserver_(tokens_issued_total|refresh_token_reuse_total|key_rotation_total)|^authplane_(dpop_proofs_rejected_total|token_exchange_denied_total)'
 ```
 
@@ -198,7 +200,7 @@ curl -s http://localhost:9000/metrics \
 | "What's our token-issuance baseline?" | `rate(authserver_tokens_issued_total[1h])` over 7 days; eyeball median. |
 | "Is anyone reusing refresh tokens?" | Alert on `authserver_refresh_token_reuse_total > 0` over 5 min. |
 | "Is anyone replaying authorization codes?" | Alert on `authserver_auth_code_reuse_total{verifier="valid"} > 0` — the replayer held the verifier, so it pages; then tell a captured request from a broken client re-submitting by which `client_id` repeats. `{verifier="invalid"}` is expected background noise (a bare code value submitted without its verifier); do not page on it. |
-| "Are we vending more upstream tokens than usual?" | `rate(authserver_upstream_token_issued_total[5m])` by `provider` label. |
+| "Are we vending more upstream tokens than usual?" | the `upstream.token.issued` audit rows (the `authserver_upstream_token_issued_total` counter is not recorded yet). |
 | "Did the key rotation propagate?" | Compare `/.well-known/jwks.json` across instances; both `kid`s present. |
 | "Should we tighten access-token TTL?" | Decide blast-radius budget; lower `dcr.default_token_expiry` from `15m`; affects every JWT-only verifier (resource servers will still validate against `exp`). |
 

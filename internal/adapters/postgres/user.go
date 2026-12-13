@@ -84,6 +84,25 @@ func (s *UserStore) Create(ctx context.Context, u *user.User) error {
 	return nil
 }
 
+// LockForUpdate takes the row lock a concurrent family insert's foreign-key
+// check (KEY SHARE) conflicts with, so that insert waits for the caller's
+// transaction.
+func (s *UserStore) LockForUpdate(ctx context.Context, id string) error {
+	ctx, span := s.tracer.Start(ctx, "Postgres.UserLockForUpdate")
+	defer span.End()
+	var one int
+	err := dbOrTx(ctx, s.pool).QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&one)
+	if isNoRows(err) {
+		return domain.ErrUserNotFound
+	}
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return fmt.Errorf("lock user: %w", err)
+	}
+	return nil
+}
+
 // GetByID implements output.UserStore.
 func (s *UserStore) GetByID(ctx context.Context, id string) (*user.User, error) {
 	ctx, span := s.tracer.Start(ctx, "Postgres.UserGetByID")
@@ -246,6 +265,25 @@ func (s *UserStore) Count(ctx context.Context) (int, error) {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return 0, fmt.Errorf("count users: %w", err)
+	}
+	return count, nil
+}
+
+// CountByProvider counts the users of one identity provider (used by the
+// startup check that refuses an upstream IdP switch).
+func (s *UserStore) CountByProvider(ctx context.Context, provider user.Provider) (int, error) {
+	ctx, span := s.tracer.Start(ctx, "Postgres.UserCountByProvider")
+	defer span.End()
+
+	start := time.Now()
+	var count int
+	err := dbOrTx(ctx, s.pool).QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE provider = $1`, string(provider)).Scan(&count)
+	s.metrics.DBOperationDuration.Record(ctx, time.Since(start).Seconds(), dbAttrs("user_count_by_provider"))
+
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return 0, fmt.Errorf("count users by provider: %w", err)
 	}
 	return count, nil
 }

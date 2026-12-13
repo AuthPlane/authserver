@@ -83,6 +83,9 @@ func runServe() error {
 	// fail-on-boot.
 	warnIfCORSDisabled(obs.Logger, cfg.Server.AllowedOrigins)
 	warnIfCIMDPrivateAddressesAllowed(obs.Logger, cfg.CIMD)
+	cfg.Admin.Address = keylessAdminListenAddress(obs.Logger, cfg)
+	warnIfOIDCPrivateAddressesAllowed(obs.Logger, cfg.OIDC)
+	warnIfConnectPrivateAddressesAllowed(obs.Logger, cfg.Connect)
 
 	// 2a'. Feature self-check. Validate every required-config
 	// combination before any service is constructed. Misconfigured features
@@ -100,6 +103,19 @@ func runServe() error {
 
 	// 2b. Setup data encryptor (if configured)
 	var dataEncryptor output.DataEncryptor
+	// The env vars the config names for the server's own secrets must never
+	// resolve as a broker provider's client secret: an admin could otherwise
+	// name one as client_secret_ref and have it sent to a token_url they
+	// choose.
+	brokerproto.ReserveEnvVarNames(
+		cfg.DataEncryption.AESMaster.KeyEnv,
+		cfg.DataEncryption.AESMaster.OldKeyEnv,
+		cfg.DataEncryption.VaultTransitEncrypt.TokenEnv,
+		cfg.DataEncryption.VaultTransitEncrypt.AppRole.RoleIDEnv,
+		cfg.DataEncryption.VaultTransitEncrypt.AppRole.SecretIDEnv,
+		cfg.Signing.PostgresKey.EncryptionKeyEnv,
+	)
+
 	if cfg.DataEncryption.Driver != "" {
 		var encErr error
 		dataEncryptor, encErr = encryption.Open(context.Background(), cfg.DataEncryption, obs)
@@ -141,12 +157,12 @@ func runServe() error {
 		obs.Logger.Warn("deprecated config key in use — update your configuration", "migration", migration)
 	}
 
-	// The DCR warning is deliberately NOT emitted here from cfg.DCR.Mode. A
-	// persisted runtime mode is restored from the database much later in this
-	// function and overrides the config value, so warning on config alone is
-	// silent in exactly the case that matters: config says admin_only, a prior
-	// POST /admin/dcr persisted "open", and the server boots open and quiet.
-	// warnIfDCROpen is called once the effective mode is known.
+	// The DCR warning is deliberately NOT emitted here from cfg.DCR.Mode. With
+	// the admin API enabled a mode persisted in runtime settings overrides the
+	// config value, so warning on config alone is silent in exactly the case
+	// that matters: config says admin_only, a prior PATCH /admin/settings/dcr
+	// persisted "open", and the server boots open and quiet. warnIfDCROpen is
+	// called once the DCR mode provider is built.
 
 	// Client-secret hashing: HMAC-SHA256 when a pepper is configured, otherwise
 	// bcrypt. Set once before any client authentication happens.
@@ -191,8 +207,17 @@ func runServe() error {
 	// 5. Setup audit service
 	auditSvc := services.NewAuditService(ds.Audit(), obs.WithComponent("audit"))
 
-	// 6. Setup DCR mode (shared between DCR and CIMD services)
-	dcrModeProvider := static.NewDCRModeProvider(cfg.DCR.Mode, cfg.DCR.ApprovedRedirects)
+	// 6. Setup DCR mode (shared between DCR and CIMD services).
+	dcrModeProvider := newDCRModeProvider(cfg, ds.RuntimeSettings(), obs.Logger)
+	if mode, modeErr := dcrModeProvider.Get(context.Background()); modeErr != nil {
+		obs.Logger.Warn("could not resolve the effective DCR mode for the startup posture warning", "error", modeErr)
+	} else {
+		if mode.Mode != cfg.DCR.Mode {
+			obs.Logger.Info("the DCR mode persisted through the admin API overrides dcr.mode",
+				"mode", mode.Mode, "configured", cfg.DCR.Mode)
+		}
+		warnIfDCROpen(obs.Logger, mode.Mode)
+	}
 
 	// compute the runtime-enabled grant set once and feed it to
 	// every client-registration seam (CIMD, DCR, admin) so a client whose
@@ -236,7 +261,7 @@ func runServe() error {
 			services.WithCIMDEnabledGrants(grantsProvider),
 			services.WithCIMDOAuthConfig(oauthConfigProvider),
 		)
-		obs.Logger.Info("CIMD support enabled", "dcr_mode", cfg.DCR.Mode)
+		obs.Logger.Info("CIMD support enabled")
 	}
 
 	// 6b. Setup DCR service.
@@ -253,17 +278,7 @@ func runServe() error {
 	// OIDC config provider — built unconditionally so the admin system report can
 	// resolve OIDC enablement per request; the adapter/facade/route mounting below
 	// stay gated on cfg.OIDC.Enabled.
-	oidcConfig := static.NewOIDCConfigProvider(output.OIDCConfig{
-		Enabled:            cfg.OIDC.Enabled,
-		Issuer:             cfg.OIDC.Issuer,
-		ClientID:           cfg.OIDC.ClientID,
-		RedirectURI:        cfg.OIDC.RedirectURI,
-		Scopes:             cfg.OIDC.Scopes,
-		IncludeGroupsScope: cfg.OIDC.IncludeGroupsScope,
-		ConnectorID:        cfg.OIDC.ConnectorID,
-		ClientSecret:       []byte(cfg.OIDC.ClientSecret),
-		ClientSecretRef:    cfg.OIDC.ClientSecretRef,
-	})
+	oidcConfig := static.NewOIDCConfigProvider(oidcOutputConfig(cfg))
 
 	var oidcFacade *services.OIDCFacade
 	if cfg.OIDC.Enabled {
@@ -276,15 +291,36 @@ func runServe() error {
 		// (the default — no encryptor); a substitute backend swaps in an
 		// encrypted store.
 		oidcConfigSecrets := static.NewConfigSecretBackendInline(cfg.LegacyOIDCSecretRef())
-		oidcProvider := adapteroidc.New(oidcConfig, oidcConfigSecrets, obs.WithComponent("oidc"))
+		// Only one upstream is supported, and federated users are keyed by its
+		// subject: refuse to start against a database whose federated users
+		// came from a different upstream. This runs before the upstream is
+		// contacted, so it holds while the upstream is unreachable.
+		if bindErr := checkUpstreamBinding(context.Background(), ds, oidcConfig, obs.Logger); bindErr != nil {
+			return fmt.Errorf("setup OIDC provider: %w", bindErr)
+		}
+		var oidcOpts []adapteroidc.Option
+		if cfg.OIDC.AllowPrivateAddresses {
+			oidcOpts = append(oidcOpts, adapteroidc.WithAllowPrivateAddresses())
+		}
+		oidcProvider := adapteroidc.New(oidcConfig, oidcConfigSecrets, obs.WithComponent("oidc"), oidcOpts...)
 		// Validate the upstream OIDC configuration at startup (discovery check)
 		// so a misconfigured issuer fails fast here rather than as a 500 on the
 		// first login. It also warms the discovery cache.
 		if validateErr := oidcProvider.Validate(context.Background()); validateErr != nil {
+			if errors.Is(validateErr, ssrf.ErrBlockedPrivateIP) {
+				return fmt.Errorf("setup OIDC provider: %w (an address of the upstream IdP is private; "+
+					"set oidc.allow_private_addresses: true for a local or in-cluster IdP)", validateErr)
+			}
 			return fmt.Errorf("setup OIDC provider: %w", validateErr)
 		}
 		oidcFacade = services.NewOIDCFacade(oidcProvider, ds.User(), obs.WithComponent("oidc-facade"), auditSvc)
-		obs.Logger.Info("OIDC federation enabled", "issuer", cfg.OIDC.Issuer, "display_name", cfg.OIDC.DisplayName)
+		protocol := cfg.OIDC.Protocol
+		if protocol == "" {
+			protocol = config.OIDCProtocolOIDC
+		}
+		oidcCfgNow, _ := oidcConfig.Config(context.Background())
+		obs.Logger.Info("OIDC federation enabled", "oidc.protocol", protocol,
+			"issuer", adapteroidc.IssuerLabel(oidcCfgNow), "display_name", cfg.OIDC.DisplayName)
 	}
 
 	// 7c. Seed config-defined resources + broker providers into DB.
@@ -373,24 +409,20 @@ func runServe() error {
 
 	bpRegistry := brokerproto.NewRegistry()
 	// SSRF-safe client for outbound broker calls (token/revoke endpoints
-	// against admin-configured upstreams). The transport resolves hostnames
-	// at dial time and refuses connections to private/loopback/link-local
-	// IPs — the adapter-level validateExternalURL is an IP-literal guard
-	// that runs before any DNS, and the transport closes the
-	// hostname-that-resolves-to-private-IP / DNS-rebinding gap. CheckRedirect
-	// returns the last response without following — every redirect hop would
-	// otherwise need its own SSRF validation, and token/revoke endpoints
-	// have no legitimate reason to redirect.
-	bpHTTPClient := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: ssrf.NewSafeTransport(),
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+	// against admin-configured upstreams); see brokerproto.NewHTTPClient.
+	bpHTTPClient := brokerproto.NewHTTPClient(cfg.Connect.AllowPrivateAddresses)
+	oauthOpts := []brokerprotooauth.Option{
+		brokerprotooauth.WithObservability(obs.WithComponent("broker-oauth")),
+	}
+	saOpts := []brokerprotoserviceaccount.Option{
+		brokerprotoserviceaccount.WithObservability(obs.WithComponent("broker-service-account")),
+	}
+	if cfg.Connect.AllowPrivateAddresses {
+		oauthOpts = append(oauthOpts, brokerprotooauth.WithAllowPrivateAddresses())
+		saOpts = append(saOpts, brokerprotoserviceaccount.WithAllowPrivateAddresses())
 	}
 	if regErr := bpRegistry.Register(brokerprotooauth.New(
-		bpHTTPClient, brokerConfigSecrets,
-		brokerprotooauth.WithObservability(obs.WithComponent("broker-oauth")),
+		bpHTTPClient, brokerConfigSecrets, oauthOpts...,
 	)); regErr != nil {
 		return fmt.Errorf("register brokerproto/oauth adapter: %w", regErr)
 	}
@@ -398,8 +430,7 @@ func runServe() error {
 		return fmt.Errorf("register brokerproto/apikey adapter: %w", regErr)
 	}
 	if regErr := bpRegistry.Register(brokerprotoserviceaccount.New(
-		bpHTTPClient, brokerConfigSecrets,
-		brokerprotoserviceaccount.WithObservability(obs.WithComponent("broker-service-account")),
+		bpHTTPClient, brokerConfigSecrets, saOpts...,
 	)); regErr != nil {
 		return fmt.Errorf("register brokerproto/serviceaccount adapter: %w", regErr)
 	}
@@ -682,7 +713,7 @@ func runServe() error {
 		subjectMappingSvc = services.NewSubjectMappingService(
 			ds.SubjectMapping(), ds.IDP(), ds.User(),
 			obs.WithComponent("subject-mapping"),
-		)
+		).WithAudit(auditSvc)
 
 		// Wire policy + subject mapping into JWT Bearer service.
 		if jwtBearerSvc != nil {
@@ -697,6 +728,7 @@ func runServe() error {
 		obs.WithComponent("admin"), auditSvc,
 		services.WithMachineTokenStore(ds.MachineToken()),
 		services.WithRevocationStore(ds.Revocation()),
+		services.WithUserIssuanceStore(ds.Issuance()),
 		services.WithTransactionManager(ds.Transaction()),
 		services.WithEnabledGrants(grantsProvider),
 		// Wire the audit-feed lookback bound from cfg.Admin. An alternative
@@ -909,32 +941,6 @@ func runServe() error {
 			Audit:    auditSvc,
 		}
 
-		// Load persisted DCR mode from runtime settings (if any).
-		if persistedMode, err := ds.RuntimeSettings().Get(context.Background(), "dcr_mode"); err != nil {
-			obs.Logger.Warn("failed to load persisted DCR mode", "error", err)
-		} else if persistedMode != "" {
-			// Defense in depth: the admin endpoint validates writes, but never
-			// restore an unrecognized persisted value unchecked — an invalid mode
-			// would skew enforcement (DCR rejects all, CIMD would otherwise open).
-			switch persistedMode {
-			case "open", "approved_redirects", "admin_only":
-				if err := dcrSvc.SetMode(context.Background(), persistedMode); err != nil {
-					obs.Logger.Error("failed to set persisted DCR mode", "error", err)
-				} else {
-					obs.Logger.Info("restored persisted DCR mode", "mode", persistedMode)
-				}
-			default:
-				obs.Logger.Error("ignoring invalid persisted DCR mode", "mode", persistedMode)
-			}
-		}
-
-		// Effective mode is settled here: config, then any persisted override.
-		if mode, err := dcrSvc.GetMode(context.Background()); err != nil {
-			obs.Logger.Warn("could not resolve the effective DCR mode for the startup posture warning", "error", err)
-		} else {
-			warnIfDCROpen(obs.Logger, mode)
-		}
-
 		dcrDeps := &apiadmin.DCRDeps{
 			DCR:      dcrSvc,
 			Settings: ds.RuntimeSettings(),
@@ -1018,11 +1024,11 @@ func runServe() error {
 	// ceiling is configured for the clients it creates.
 	//
 	// Deliberately here and not with the other boot-time warnings: the
-	// effective DCR mode is runtime state, restored from runtime_settings
-	// inside the admin block above and mutable afterwards through
-	// PATCH /admin/settings/dcr. Reading cfg.DCR.Mode at boot would suppress
-	// the warning on a deployment whose YAML says admin_only but which was
-	// flipped open through the admin UI — and the admin notice, which reads
+	// effective DCR mode is runtime state -- with the admin API enabled, the
+	// one persisted in runtime_settings, mutable through PATCH
+	// /admin/settings/dcr. Reading cfg.DCR.Mode at boot would suppress the
+	// warning on a deployment whose YAML says admin_only but which was
+	// flipped open through the admin UI -- and the admin notice, which reads
 	// the live value, would then contradict it.
 	warnIfNoDefaultClientScope(context.Background(), obs.Logger, dcrModeProvider, cfg)
 
@@ -1190,6 +1196,25 @@ func warnIfCORSDisabled(logger *slog.Logger, allowedOrigins []string) {
 	)
 }
 
+// keylessAdminListenAddress returns the admin listen address and says when a
+// keyless dev admin server (no api_key, localhost issuer) was kept on
+// loopback, or was asked to listen beyond it. See
+// config.AdminListenAddress.
+func keylessAdminListenAddress(logger *slog.Logger, cfg *config.Config) string {
+	addr, narrowed, open := cfg.AdminListenAddress()
+	switch {
+	case narrowed:
+		logger.Warn("admin.api_key is not set: the admin server listens on loopback only",
+			"configured_address", cfg.Admin.Address, "addr", addr,
+			"hint", "set admin.api_key, or set admin.address to 0.0.0.0:<port> to listen on every interface")
+	case open:
+		logger.Warn("admin.api_key is not set and admin.address is not loopback: the admin port is reachable from the network",
+			"addr", addr,
+			"hint", "set admin.api_key, or set admin.address to 127.0.0.1:<port>")
+	}
+	return addr
+}
+
 // warnIfCIMDPrivateAddressesAllowed announces the setting that turns off SSRF
 // address filtering for CIMD document fetches. It names the metadata endpoint
 // explicitly: an operator who enabled this to reach a container network should
@@ -1208,6 +1233,42 @@ func warnIfCIMDPrivateAddressesAllowed(logger *slog.Logger, cimd config.CIMDConf
 			"loopback, RFC 1918 space and the cloud metadata endpoint at 169.254.169.254. " +
 			"This disables SSRF address filtering for CIMD and is a local-development " +
 			"setting; never enable it in production " +
+			"(see docs/guides/deploy/hardened-deployment.md).",
+	)
+}
+
+// warnIfOIDCPrivateAddressesAllowed announces the setting that turns off SSRF
+// address filtering for the upstream IdP. It is a legitimate production
+// setting (an in-cluster IdP), so it warns rather than refusing to boot, and
+// names what the filter no longer stops: a discovery document that points an
+// endpoint at the cloud metadata address.
+func warnIfOIDCPrivateAddressesAllowed(logger *slog.Logger, oidc config.OIDCConfig) {
+	if !oidc.Enabled || !oidc.AllowPrivateAddresses {
+		return
+	}
+	logger.Warn(
+		"oidc.allow_private_addresses=true (AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES): "+
+			"fetches to the upstream IdP may target loopback, RFC 1918 and other private addresses. "+
+			"Link-local addresses, including the cloud metadata endpoint at 169.254.169.254, stay blocked. "+
+			"Keep it only for an IdP you run on a private network, and trust that IdP's discovery document "+
+			"(see docs/guides/deploy/hardened-deployment.md).",
+		"issuer", oidc.Issuer,
+	)
+}
+
+// warnIfConnectPrivateAddressesAllowed announces the setting that lets Broker
+// provider calls reach private addresses. It is a production setting (a
+// provider the company hosts itself), so it warns rather than refusing to boot.
+func warnIfConnectPrivateAddressesAllowed(logger *slog.Logger, connect config.ConnectConfig) {
+	if !connect.AllowPrivateAddresses {
+		return
+	}
+	logger.Warn(
+		"connect.allow_private_addresses=true (AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES): " +
+			"Broker provider token and revoke calls may target loopback, RFC 1918 and other private addresses. " +
+			"Link-local addresses, including the cloud metadata endpoint at 169.254.169.254, stay blocked. " +
+			"Keep it only for providers you run on a private network, since every admin who can edit a " +
+			"Broker provider can then point the server at internal services " +
 			"(see docs/guides/deploy/hardened-deployment.md).",
 	)
 }
@@ -1364,6 +1425,26 @@ func ensureSigningKey(jwksSvc *services.JWKSService, logger *slog.Logger) {
 // re-reading the key store.
 const jwksCacheTTL = 60 * time.Second
 
+// newDCRModeProvider returns the DCR mode in force. With the admin API
+// enabled it is the mode persisted in runtime settings -- set through any
+// server's admin API (PATCH /admin/settings/dcr) or the admin CLI -- re-read
+// every dcrModeTTL, so a change reaches every replica; the configured
+// dcr.mode until one is persisted. With the admin API disabled, dcr.mode
+// alone: a persisted value, left by an earlier admin change, never widens
+// what this server's configuration closed.
+func newDCRModeProvider(cfg *config.Config, settings output.RuntimeSettingsStore, logger *slog.Logger) output.DCRModeProvider {
+	if !cfg.Admin.Enabled {
+		return static.NewDCRModeProvider(cfg.DCR.Mode, cfg.DCR.ApprovedRedirects)
+	}
+	return storage.NewPersistedDCRModeProvider(settings,
+		output.DCRMode{Mode: cfg.DCR.Mode, ApprovedRedirects: cfg.DCR.ApprovedRedirects},
+		dcrModeTTL, logger.With("component", "dcr-mode"))
+}
+
+// dcrModeTTL bounds how long a server keeps answering registrations under a
+// DCR mode another server (or the admin CLI) has since changed.
+const dcrModeTTL = 5 * time.Second
+
 // signingKeyCacheInvalidator is implemented by key stores that cache the
 // current signing key (the postgres_key decorator).
 type signingKeyCacheInvalidator interface {
@@ -1388,4 +1469,48 @@ func reloadSigningKeys(ctx context.Context, store output.KeyStore, jwksSvc *serv
 // after ttl.
 func newJWKSCache(ttl time.Duration) output.Cache[*jose.JSONWebKeySet] {
 	return cache.NewMemoryTTLBounded[*jose.JSONWebKeySet](ttl, 4)
+}
+
+// checkUpstreamBinding runs the startup check that refuses an upstream IdP
+// switch on a database with federated users.
+func checkUpstreamBinding(ctx context.Context, ds output.DataStore, oidcConfig output.OIDCConfigProvider, logger *slog.Logger) error {
+	cfg, err := oidcConfig.Config(ctx)
+	if err != nil {
+		return err
+	}
+	counter, ok := ds.User().(services.FederatedUserCounter)
+	if !ok {
+		return fmt.Errorf("user store %T cannot count federated users", ds.User())
+	}
+	return services.CheckUpstreamBinding(ctx, ds.RuntimeSettings(), counter, services.UpstreamBinding(cfg), logger)
+}
+
+// oidcOutputConfig maps the oidc: config block to the adapter's DTO.
+func oidcOutputConfig(cfg *config.Config) output.OIDCConfig {
+	return output.OIDCConfig{
+		Enabled:            cfg.OIDC.Enabled,
+		Issuer:             cfg.OIDC.Issuer,
+		ClientID:           cfg.OIDC.ClientID,
+		RedirectURI:        cfg.OIDC.RedirectURI,
+		Scopes:             cfg.OIDC.Scopes,
+		IncludeGroupsScope: cfg.OIDC.IncludeGroupsScope,
+		ConnectorID:        cfg.OIDC.ConnectorID,
+		ClientSecret:       []byte(cfg.OIDC.ClientSecret),
+		ClientSecretRef:    cfg.OIDC.ClientSecretRef,
+
+		Protocol:                cfg.OIDC.Protocol,
+		AuthorizationEndpoint:   cfg.OIDC.AuthorizationEndpoint,
+		TokenEndpoint:           cfg.OIDC.TokenEndpoint,
+		UserinfoEndpoint:        cfg.OIDC.UserinfoEndpoint,
+		TokenEndpointAuthMethod: cfg.OIDC.TokenEndpointAuthMethod,
+		UserinfoAppsecretProof:  cfg.OIDC.UserinfoAppsecretProof,
+		ClaimSubject:            cfg.OIDC.Claims.Subject,
+		ClaimEmail:              cfg.OIDC.Claims.Email,
+		ClaimName:               cfg.OIDC.Claims.Name,
+	}
+}
+
+// checkUpstreamBindingFor runs the startup binding check for a loaded config.
+func checkUpstreamBindingFor(ctx context.Context, ds output.DataStore, cfg *config.Config, logger *slog.Logger) error {
+	return checkUpstreamBinding(ctx, ds, static.NewOIDCConfigProvider(oidcOutputConfig(cfg)), logger)
 }

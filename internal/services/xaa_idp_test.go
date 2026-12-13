@@ -281,3 +281,39 @@ func TestXAAIDPService_ListIDPs(t *testing.T) {
 		t.Errorf("len = %d, want 2", len(list))
 	}
 }
+
+type xaaCaptureAudit struct{ actions []audit.Action }
+
+func (m *xaaCaptureAudit) Record(_ context.Context, e audit.Event) {
+	m.actions = append(m.actions, e.Action)
+}
+
+// Registering, updating and deleting a trusted IdP each leave an audit row:
+// a trusted IdP decides who can mint tokens through the jwt-bearer grant.
+func TestXAAIDPService_ChangesAreAudited(t *testing.T) {
+	rec := &xaaCaptureAudit{}
+	svc := NewXAAIDPService(newMockIdPStore(), newMockJWKSCache(), mockDiscover,
+		static.NewIssuerProvider("https://authplane.example.com"), observability.NewNoop(), rec)
+	ctx := context.Background()
+
+	entity, err := svc.RegisterIDP(ctx, input.RegisterIDPRequest{Name: "Acme", Issuer: "https://acme.okta.com"})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	off := false
+	if _, err := svc.UpdateIDP(ctx, entity.ID, input.UpdateIDPRequest{Enabled: &off}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if err := svc.DeleteIDP(ctx, entity.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	want := []audit.Action{audit.ActionXAAIDPRegistered, audit.ActionXAAIDPUpdated, audit.ActionXAAIDPDeleted}
+	if len(rec.actions) != len(want) {
+		t.Fatalf("audit actions = %v, want %v", rec.actions, want)
+	}
+	for i := range want {
+		if rec.actions[i] != want[i] {
+			t.Errorf("audit[%d] = %s, want %s", i, rec.actions[i], want[i])
+		}
+	}
+}

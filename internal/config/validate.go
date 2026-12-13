@@ -4,11 +4,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/authplane/authserver/internal/ssrf"
 )
 
 // connectorIDRegexp validates the oidc.connector_id field (Dex connector selection).
@@ -219,8 +223,9 @@ func (c *Config) Validate() error {
 	}
 
 	// OIDC upstream federation
+	errs = append(errs, c.validateOIDCProtocol()...)
 	if c.OIDC.Enabled {
-		if c.OIDC.Issuer == "" {
+		if c.OIDC.Issuer == "" && !c.OIDC.IsOAuth2() {
 			errs = append(errs, errors.New("oidc.issuer is required when oidc is enabled"))
 		}
 		if c.OIDC.ClientID == "" {
@@ -238,8 +243,17 @@ func (c *Config) Validate() error {
 		if c.OIDC.ClientSecret != "" && c.OIDC.ClientSecretRef != "" {
 			errs = append(errs, errors.New("oidc: client_secret and client_secret_ref are mutually exclusive — set only one"))
 		}
-		if c.OIDC.Issuer != "" && !strings.HasPrefix(c.OIDC.Issuer, "https://") && !isLocalhostIssuer(c.OIDC.Issuer) {
+		// Under oauth2 the issuer is only a display label (no request goes to it).
+		if !c.OIDC.IsOAuth2() && c.OIDC.Issuer != "" && !strings.HasPrefix(c.OIDC.Issuer, "https://") && !isLocalhostIssuer(c.OIDC.Issuer) {
 			errs = append(errs, errors.New("oidc.issuer must use HTTPS in production"))
+		}
+		if !c.OIDC.IsOAuth2() && c.OIDC.Issuer != "" && !c.OIDC.AllowPrivateAddresses && oidcIssuerIsPrivate(c.OIDC.Issuer) {
+			errs = append(errs, fmt.Errorf("oidc.issuer %q is a loopback or private address, which the SSRF guard refuses to reach; "+
+				"set oidc.allow_private_addresses: true (AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES) for a local or in-cluster IdP", c.OIDC.Issuer))
+		}
+		if !c.OIDC.IsOAuth2() && c.OIDC.AllowPrivateAddresses && oidcIssuerIsLinkLocal(c.OIDC.Issuer) {
+			errs = append(errs, fmt.Errorf("oidc.issuer %q is a link-local address (the cloud metadata range), "+
+				"which stays refused even with oidc.allow_private_addresses", c.OIDC.Issuer))
 		}
 		if c.OIDC.RedirectURI == "" {
 			errs = append(errs, errors.New("oidc.redirect_uri is required when oidc is enabled"))
@@ -294,6 +308,9 @@ func (c *Config) Validate() error {
 	if c.Admin.AuditDefaultLookback > 0 && c.Admin.AuditMaxLookback > 0 &&
 		c.Admin.AuditDefaultLookback > c.Admin.AuditMaxLookback {
 		errs = append(errs, errors.New("admin.audit_default_lookback must not exceed admin.audit_max_lookback"))
+	}
+	if c.Admin.IdleTimeout < 0 {
+		errs = append(errs, errors.New("admin.idle_timeout must not be negative"))
 	}
 
 	// DPoP
@@ -621,4 +638,156 @@ func isLocalhostIssuer(issuer string) bool {
 		return false
 	}
 	return isLocalhostHost(u.Hostname())
+}
+
+// oidcUserEditableMembers are userinfo members a user can usually change at
+// the provider; none of them may identify the account.
+var oidcUserEditableMembers = []string{"email", "name", "login", "username", "preferred_username", "nickname",
+	"nick", "screen_name", "display_name", "given_name", "family_name", "phone", "phone_number"}
+
+// validateOIDCProtocol checks oidc.protocol and the settings that belong to
+// only one protocol (plain OAuth 2.0 upstream login).
+func (c *Config) validateOIDCProtocol() []error {
+	o := c.OIDC
+	var errs []error
+	switch o.Protocol {
+	case "", OIDCProtocolOIDC, OIDCProtocolOAuth2:
+	default:
+		return []error{fmt.Errorf("oidc.protocol must be %q or %q, got %q", OIDCProtocolOIDC, OIDCProtocolOAuth2, o.Protocol)}
+	}
+	switch o.TokenEndpointAuthMethod {
+	case "", "client_secret_basic", "client_secret_post":
+	default:
+		errs = append(errs, fmt.Errorf("oidc.token_endpoint_auth_method must be client_secret_basic or client_secret_post, got %q", o.TokenEndpointAuthMethod))
+	}
+	if !o.Enabled {
+		return errs
+	}
+	if !o.IsOAuth2() {
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{
+			{"oidc.authorization_endpoint", o.AuthorizationEndpoint != ""},
+			{"oidc.token_endpoint", o.TokenEndpoint != ""},
+			{"oidc.userinfo_endpoint", o.UserinfoEndpoint != ""},
+			{"oidc.claims.subject", o.Claims.Subject != ""},
+			{"oidc.claims.email", o.Claims.Email != ""},
+			{"oidc.claims.name", o.Claims.Name != ""},
+			{"oidc.userinfo_appsecret_proof", o.UserinfoAppsecretProof},
+		} {
+			if f.set {
+				errs = append(errs, fmt.Errorf("%s applies only to oidc.protocol oauth2; it is not allowed with protocol oidc", f.name))
+			}
+		}
+		return errs
+	}
+
+	// protocol: oauth2
+	if o.ConnectorID != "" {
+		errs = append(errs, errors.New("oidc.connector_id applies only to oidc.protocol oidc; it is not allowed with protocol oauth2"))
+	}
+	for _, ep := range []struct{ name, value string }{
+		{"oidc.authorization_endpoint", o.AuthorizationEndpoint},
+		{"oidc.token_endpoint", o.TokenEndpoint},
+		{"oidc.userinfo_endpoint", o.UserinfoEndpoint},
+	} {
+		if err := validateOIDCEndpoint(ep.name, ep.value, c.OIDC.AllowPrivateAddresses); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if o.UserinfoEndpoint != "" {
+		if u, err := url.Parse(o.UserinfoEndpoint); err == nil {
+			q := u.Query()
+			for _, banned := range []string{"access_token", "appsecret_proof"} {
+				if q.Has(banned) {
+					errs = append(errs, fmt.Errorf("oidc.userinfo_endpoint must not carry a %s query parameter (the token is sent in the Authorization header)", banned))
+				}
+			}
+		}
+	}
+
+	subject, email, name := o.Claims.Subject, o.Claims.Email, o.Claims.Name
+	if subject == "" {
+		subject = "sub"
+	}
+	if email == "" {
+		email = "email"
+	}
+	if name == "" {
+		name = "name"
+	}
+	for _, m := range []struct{ name, value string }{
+		{"oidc.claims.subject", subject}, {"oidc.claims.email", email}, {"oidc.claims.name", name},
+	} {
+		if strings.ContainsAny(m.value, ".[]") {
+			errs = append(errs, fmt.Errorf("%s must be one top-level member name (no '.', '[' or ']'), got %q", m.name, m.value))
+		}
+	}
+	if slices.Contains(oidcUserEditableMembers, strings.ToLower(subject)) || subject == email || subject == name {
+		errs = append(errs, fmt.Errorf("oidc.claims.subject must name a stable provider-assigned id, not a member the user can edit; got %q", subject))
+	}
+	return errs
+}
+
+// validateOIDCEndpoint checks one oauth2 endpoint: absolute https URL (http
+// only when the endpoint's own host is localhost), no fragment, and no literal
+// private or loopback IP host other than that localhost exception. With
+// oidc.allow_private_addresses (allowPrivate) a literal private IP is
+// accepted, but a link-local one (the cloud metadata range) never is.
+func validateOIDCEndpoint(name, raw string, allowPrivate bool) error {
+	if raw == "" {
+		return fmt.Errorf("%s is required when oidc.protocol is oauth2", name)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Host == "" || u.User != nil {
+		return fmt.Errorf("%s must be an absolute URL, got %q", name, raw)
+	}
+	if u.Fragment != "" || strings.Contains(raw, "#") {
+		return fmt.Errorf("%s must not have a fragment", name)
+	}
+	localhost := isLocalhostHost(u.Hostname())
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && localhost:
+	default:
+		return fmt.Errorf("%s must use HTTPS (http is allowed only for localhost), got %q", name, raw)
+	}
+	ip := net.ParseIP(u.Hostname())
+	if ip != nil && allowPrivate && ssrf.IsLinkLocalIP(ip) {
+		return fmt.Errorf("%s must not point at a link-local address (the cloud metadata range), got %q", name, raw)
+	}
+	if ip != nil && !allowPrivate && (u.Scheme != "http" || !localhost) && ssrf.IsPrivateIP(ip) {
+		return fmt.Errorf("%s must not point at a private or loopback address, got %q", name, raw)
+	}
+	return nil
+}
+
+// oidcIssuerIsPrivate reports whether the upstream issuer names a host the
+// SSRF guard always refuses: localhost, or a literal loopback, private,
+// link-local or other reserved IP. A hostname is not resolved here, so a name
+// that resolves to a private address still fails only at the startup
+// discovery fetch, whose error names the same setting.
+func oidcIssuerIsPrivate(issuer string) bool {
+	u, err := url.Parse(issuer)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ssrf.IsPrivateIP(ip)
+}
+
+// oidcIssuerIsLinkLocal reports whether the upstream issuer is a literal IP in
+// the ranges oidc.allow_private_addresses keeps refused.
+func oidcIssuerIsLinkLocal(issuer string) bool {
+	u, err := url.Parse(issuer)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ssrf.IsLinkLocalIP(ip)
 }

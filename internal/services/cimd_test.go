@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -818,5 +819,55 @@ func TestCIMD_GrantsProviderError_RejectsRegistration(t *testing.T) {
 	}
 	if c, _ := stores.Client.GetByCIMDURL(context.Background(), ts.URL+cimdTestPath); c != nil {
 		t.Error("client must NOT be created when the grants provider errors")
+	}
+}
+
+// switchableDCRMode is a DCR mode another server can change while a
+// registration is in flight.
+type switchableDCRMode struct {
+	mu   sync.Mutex
+	mode string
+}
+
+func (p *switchableDCRMode) Get(context.Context) (output.DCRMode, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return output.DCRMode{Mode: p.mode}, nil
+}
+
+func (p *switchableDCRMode) Set(_ context.Context, m output.DCRMode) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.mode = m.Mode
+	return nil
+}
+
+// Registration closed (admin_only) while the client's metadata document is
+// being fetched -- which can take as long as the fetch timeout -- applies to
+// that client too: it is not registered.
+func TestCIMD_AdminOnlyDuringTheFetch_BlocksAutoRegistration(t *testing.T) {
+	mode := &switchableDCRMode{mode: "open"}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = mode.Set(r.Context(), output.DCRMode{Mode: "admin_only"}) // an operator closes registration now
+		doc := output.CIMDDocument{
+			ClientID:     "http://" + r.Host + r.URL.Path,
+			ClientName:   "Late Client",
+			RedirectURIs: []string{"https://app.example.com/callback"},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(doc)
+	}))
+	defer ts.Close()
+
+	stores := testdata.SetupTestStores(t)
+	obs := testObs()
+	svc := services.NewCIMDService(stores.Client, cimd.New(obs), mode, enabledCIMDConfigForTest(), obs.WithComponent("cimd"))
+
+	_, err := svc.VerifyCIMD(context.Background(), ts.URL+cimdTestPath)
+	if !errors.Is(err, domain.ErrRegistrationDisabled) {
+		t.Errorf("err = %v, want ErrRegistrationDisabled (closed during the fetch)", err)
+	}
+	if c, _ := stores.Client.GetByCIMDURL(context.Background(), ts.URL+cimdTestPath); c != nil {
+		t.Error("a client was registered after registration was closed")
 	}
 }

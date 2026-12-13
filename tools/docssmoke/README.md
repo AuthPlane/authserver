@@ -37,7 +37,7 @@ tools/docssmoke/run.sh --keep-going
 # Only run examples whose path under examples/ matches a glob
 tools/docssmoke/run.sh --filter 'python/01*'
 tools/docssmoke/run.sh --filter 'go/*'
-tools/docssmoke/run.sh --filter='ts/02-pkce'
+tools/docssmoke/run.sh --filter='typescript/01-mcp-server-basic'
 
 # Help
 tools/docssmoke/run.sh --help

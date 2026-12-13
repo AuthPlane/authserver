@@ -29,7 +29,7 @@ The LGTM observability stack is factored into [`deploy/observability/docker-comp
 
 ## Recipe A — SQLite, no observability
 
-Use [`deploy/docker-compose.sqlite.yml`](../../../deploy/docker-compose.sqlite.yml). It binds `:9000` + `:9001` directly and writes the DB to the `authserver-data` named volume.
+Use [`deploy/docker-compose.sqlite.yml`](../../../deploy/docker-compose.sqlite.yml). It binds `:9000` + `:9001` directly and writes the DB to the stack's `data` named volume (Compose names it `<project>_data`, for example `deploy_data`; find it with `docker volume ls`).
 
 ### 1. Mint required secrets
 
@@ -138,7 +138,7 @@ The compose file sets [`AUTHPLANE_SIGNING_KEY_STORE=vault_transit`](../../refere
 
 ```bash
 docker compose -f deploy/docker-compose.vault.yml logs vault-init
-# Should end with: "vault-init: transit engine enabled and key created"
+# Should end with: "Vault Transit ready."
 
 curl -fsS http://localhost:9000/.well-known/jwks.json | jq -r '.keys[].kid'
 # Each key id corresponds to a Vault Transit key version.
@@ -191,20 +191,14 @@ Set [`AUTHPLANE_SERVER_ISSUER`](../../reference/env-vars.md) to `https://auth.ex
 ## Healthcheck note — the authserver image is distroless
 
 The published `authplane/authserver:latest` image is built on
-`gcr.io/distroless/static-debian12:nonroot`. It has no shell, no `wget`,
+`gcr.io/distroless/static-debian13:nonroot`. It has no shell, no `wget`,
 no `curl`, no `ls` — only the `authserver` binary. A naive Compose
 healthcheck like `test: ["CMD", "wget", "--spider", "..."]` will report
 the container unhealthy because `wget` doesn't exist, and dependent
 services using `depends_on: { authserver: { condition: service_healthy } }`
 will never start.
 
-If you need a healthcheck on the authserver service, use a **TCP
-probe** from the dependent service (Compose's `depends_on` does NOT
-support TCP probes — orchestrate this via your dependent app's own
-retry loop) or skip the in-container healthcheck and trust
-`depends_on: [authserver]` plus the SDK's own startup retry. The
-reference compose files in `deploy/` deliberately do not add a
-healthcheck for this reason.
+The Postgres and Vault reference compose files (`docker-compose.yml`, `docker-compose.vault.yml`) use a healthcheck that needs no shell or `wget`: `test: ["CMD", "/authserver", "version"]` (it proves the binary starts, not that the listener answers). Copy that form rather than a `wget` or `curl` probe.
 
 ## What can go wrong
 
@@ -221,7 +215,7 @@ healthcheck for this reason.
 ## Runbook
 
 - **Upgrade**: the stacks build `authserver` from `build/Dockerfile` in this repository, so update the checkout, then run `docker compose -f deploy/docker-compose.<variant>.yml up --build -d` from the repo root, with the same variables exported as for the first `up`. Migrations are forward-only and idempotent (see [systemd → Boot-time behavior](systemd.md#migrations-on-upgrade)).
-- **Backup**: Recipe A — stop authserver, tar the `authserver-data` volume. Recipes B/C — see [Backup & purge → PostgreSQL](backup-and-purge.md#postgresql-backup).
+- **Backup**: Recipe A — stop authserver, tar the `data` volume (`<project>_data`). Recipes B/C — see [Backup & purge → PostgreSQL](backup-and-purge.md#postgresql-backup).
 - **Rotate signing keys**: through the admin API (`POST /admin/keys/rotate`), or `docker compose -f deploy/docker-compose.<variant>.yml exec authserver /authserver admin key rotate` from the repo root, in the shell that ran `up` (verified against [`cli.md#cli-admin-key-rotate`](../../reference/cli.md#cli-admin-key-rotate)). The running server publishes the new key before it signs a token with it, and within 60 seconds in any case; the previous key stays in the JWKS until the next rotation. See [Key rotation](../operate/key-rotation.md).
 
 ## See also

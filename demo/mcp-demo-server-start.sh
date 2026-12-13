@@ -33,7 +33,7 @@ SECRET_FILE="/tmp/authserver-demo.key"
 CLIENT_ID_FILE="/tmp/authserver-demo.client-id"
 
 ADMIN_URL="http://localhost:9001"
-ADMIN_KEY="b480b9760e730abe43b98d0ba01418961df392de0fc6358c36a9a62a8764a7c1"
+ADMIN_KEY="demo-only-admin-key-not-for-production-use"
 AUTH_HEADER="Authorization: Bearer ${ADMIN_KEY}"
 
 CALC_RESOURCE_SLUG="calculator-mcp-demo"
@@ -49,12 +49,14 @@ GCAL_RESOURCE_URI="https://www.googleapis.com/calendar/v3"
 GCAL_BROKER_PROVIDER_SLUG="google-calendar"
 GCAL_UPSTREAM_SCOPE="https://www.googleapis.com/auth/calendar"
 
-# Hardcoded demo secrets.
+# Demo secrets (placeholders, not for production).
 # Note: AUTHPLANE_SESSION_SECRET is intentionally not set so the server generates
 # a random ephemeral secret each run. This ensures browser sessions from previous
 # runs are invalidated when the DB is wiped on restart.
 export AUTHPLANE_ADMIN_API_KEY="${ADMIN_KEY}"
-export AUTHPLANE_ENCRYPTION_KEY="bed8eb204ebfe0bc38750d871e048051129f69c3ea85389c423a54e5b01b0e7f"
+# Fresh per run: the demo database is wiped on every start, so no key needs to persist.
+AUTHPLANE_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+export AUTHPLANE_ENCRYPTION_KEY
 # AUTHPLANE_CONNECT_STATE_SECRET overrides connect.state_secret in the YAML.
 # Demo-fake value (32+ chars). Generate a real one with: openssl rand -hex 32
 export AUTHPLANE_CONNECT_STATE_SECRET="demo-connect-state-secret-not-for-production-use"

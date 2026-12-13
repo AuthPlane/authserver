@@ -20,7 +20,7 @@ COPY main.go ./
 # CGO_ENABLED=0 produces a statically linked binary so distroless/static works.
 RUN CGO_ENABLED=0 go build -o /out/broker-agent ./
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 
 COPY --from=builder /out/broker-agent /usr/local/bin/broker-agent
 

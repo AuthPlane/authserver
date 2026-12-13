@@ -34,7 +34,7 @@ A signing key (or HSM session) was exposed.
 ```bash
 # Recent key.rotated rows (none expected unless you rotated). Only rotations through
 # the admin API write this row; a CLI or Vault-side rotation leaves no trace here.
-curl -fsS "http://localhost:9001/admin/audit?action=key.rotated&limit=10" \
+curl -fsS "http://localhost:9001/admin/audit?action=key.rotated&since=$(date -u -d '29 days ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=10" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.'
 ```
 
@@ -109,13 +109,15 @@ See [Key rotation](key-rotation.md) for the full procedure.
 - `client.created_admin`, `dcr.mode_updated`, or `client.deleted` rows you cannot attribute to a known operator.
 
 ### Detect
+The `date -d` calls use GNU date. On macOS, use `date -u -v-1H` (or `-v-1d`) instead.
+
 ```bash
 # Suspicious admin actions in the last hour
-curl -fsS "http://localhost:9001/admin/audit?action=client.created_admin&since=$(date -u -v-1H '+%Y-%m-%dT%H:%M:%SZ')" \
+curl -fsS "http://localhost:9001/admin/audit?action=client.created_admin&since=$(date -u -d '1 hour ago' '+%Y-%m-%dT%H:%M:%SZ')" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | {created_at, actor_id, ip, detail}'
 
 # Any DCR mode flip
-curl -fsS "http://localhost:9001/admin/audit?action=dcr.mode_updated&since=$(date -u -v-1d '+%Y-%m-%dT%H:%M:%SZ')" \
+curl -fsS "http://localhost:9001/admin/audit?action=dcr.mode_updated&since=$(date -u -d '1 day ago' '+%Y-%m-%dT%H:%M:%SZ')" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.'
 ```
 
@@ -133,7 +135,7 @@ curl -fsS "http://localhost:9001/admin/audit?action=dcr.mode_updated&since=$(dat
 - Revert hostile mutations:
   - New clients (`client.created_admin`): `authserver admin client delete --id <CLIENT_ID> --force`.
   - Mode changes (`dcr.mode_updated`): `authserver admin dcr set --mode <previous>`.
-  - New users (`user.created`): `authserver admin user delete --id <USER_ID>`.
+  - New users (`user.created`): `authserver admin user delete --id <USER_ID> --force` (without `--force` the command refuses a user who has an active refresh family; with it, their tokens are revoked at once, as `force-logout` does).
 
 ### Recover
 - Push the new key to your secret store and re-deploy operator credentials.
@@ -159,13 +161,13 @@ A wave of refresh-token reuse detections — possible token-theft campaign or bu
 ### Detect
 ```bash
 # All family revocations in the last hour
-curl -fsS "http://localhost:9001/admin/audit?action=family.revoked&since=$(date -u -v-1H '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
+curl -fsS "http://localhost:9001/admin/audit?action=family.revoked&since=$(date -u -d '1 hour ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | {created_at, detail}'
 # Detections whose revocation failed — these families are still live
-curl -fsS "http://localhost:9001/admin/audit?action=family.revocation_failed&since=$(date -u -v-1H '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
+curl -fsS "http://localhost:9001/admin/audit?action=family.revocation_failed&since=$(date -u -d '1 hour ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | {created_at, detail}'
 # Families whose access tokens were not denylisted — they introspect as active until exp
-curl -fsS "http://localhost:9001/admin/audit?action=family.denylist_failed&since=$(date -u -v-1H '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
+curl -fsS "http://localhost:9001/admin/audit?action=family.denylist_failed&since=$(date -u -d '1 hour ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | {created_at, detail}'
 ```
 
@@ -223,11 +225,11 @@ sum(rate(authserver_refresh_token_reuse_total[5m])) > 0.1
 ### Detect
 ```bash
 # Upstream issuances in the last 24h
-curl -fsS "http://localhost:9001/admin/audit?action=upstream.token.issued&since=$(date -u -v-1d '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
+curl -fsS "http://localhost:9001/admin/audit?action=upstream.token.issued&since=$(date -u -d '1 day ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | {created_at, actor_id, client_id, detail}'
 ```
 
-Prometheus: `rate(authserver_upstream_token_issued_total[5m])` (canonical: `UpstreamTokenIssuedTotal` in `internal/observability/metrics.go`) — spike for one provider.
+The `authserver_upstream_token_issued_total` counter is registered but not recorded yet, so use the audit query above rather than Prometheus.
 
 ### Contain
 1. **Rotate the upstream secret at the provider.** GitHub: regenerate the OAuth app secret. Google: rotate the OAuth client. Slack: regenerate the app credentials.
@@ -266,7 +268,7 @@ A bearer-of-DPoP-token attack — replaying a stolen DPoP proof with a stolen to
 ### Detect
 ```bash
 # AS-side token issuance for the affected user; correlate with their reported window
-curl -fsS "http://localhost:9001/admin/audit?actor_id=$USER_ID&action=token.issued&since=$(date -u -v-1d '+%Y-%m-%dT%H:%M:%SZ')" \
+curl -fsS "http://localhost:9001/admin/audit?actor_id=$USER_ID&action=token.issued&since=$(date -u -d '1 day ago' '+%Y-%m-%dT%H:%M:%SZ')" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.'
 ```
 
@@ -305,7 +307,7 @@ The MCP server itself is the primary enforcement point for DPoP — the AS only 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | A key rotation succeeds but resource servers still reject new tokens | The verifier's JWKS cache is stale; or, with several instances, the verifier fetched the JWKS from one that has not published the new key yet | Check `/.well-known/jwks.json` lists the new `kid` (every instance re-reads it within 60 seconds; `SIGHUP` makes it immediate). Then refresh or restart verifiers — the JWKS is served with `max-age=3600`. |
-| `force-logout` reports 0 families revoked but user is still logged in | User holds a stale access token (still in JWT TTL) | Revoke per-issuance, or wait for token TTL (`dcr.default_token_expiry`, default 15m). |
+| `force-logout` reports 0 families revoked but a resource server still accepts the user's token | The resource server verifies JWTs locally: force-logout revoked the user's issuances and blacklisted their tracked access tokens, which introspection reports inactive at once, but a JWT stays valid by signature until it expires | Have the resource server introspect, or wait for the token TTL (`dcr.default_token_expiry`, default 15m). |
 | `revoke-broker` does not stop the agent from using the upstream | Already-vended upstream tokens are not AS-revocable | Coordinate with the upstream provider's revocation API. |
 | Suspended client's tokens still work | Suspend blocks new issuance; existing tokens valid until `exp` | Revoke at issuance level with `admin issuance revoke` for each `JTI`. |
 | Audit log misses the mutation you ran | The mutation hit a different instance / database; or you ran against a config that doesn't audit | Confirm `storage.driver` is shared; check `audit.enabled`. |

@@ -31,7 +31,7 @@ Check each scenario that was tested. Mark pass/fail/skip.
 - [ ] **C.1: Metadata Discovery** — `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`
 - [ ] **C.2: Dynamic Client Registration** — `POST /oauth/register`
 - [ ] **C.3: PKCE (S256)** — Authorization with `code_challenge_method=S256`
-- [ ] **C.4: Authorization (Scope Handling)** — Scope in authorize request (or missing per ADR-012)
+- [ ] **C.4: Authorization (Scope Handling)** — Scope in authorize request (or missing; see `oauth.require_scope` in docs/reference/mcp-client-compatibility.md)
 - [ ] **C.5: Token Exchange** — `POST /oauth/token` with authorization_code
 - [ ] **C.6: Token Refresh** — `POST /oauth/token` with refresh_token
 - [ ] **C.7: Tool Calls** — Bearer token accepted by resource server

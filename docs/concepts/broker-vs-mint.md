@@ -97,8 +97,8 @@ Without a fronting link, the agent would have to acquire tokens for the Mint AND
 
 The mechanism is a `FrontingLink` row defined in [`internal/domain/resource/fronting_link.go`](../../internal/domain/resource/fronting_link.go):
 
-- `source_slug` — the Mint resource that "fronts"
-- `target_slug` — the Broker resource that's fronted
+- `source` — the slug of the Mint resource that "fronts" (returned as `source_slug`)
+- `target` — the slug of the Broker resource that's fronted (returned as `target_slug`)
 - `scope_map` — declares which Mint-side scopes map to which upstream scopes on token exchange (e.g. `{"tools/summarize_my_prs": ["repo", "read:user"]}`)
 
 Fronting changes nothing about what Mint or Broker ARE — both remain themselves; the link is metadata that authorises the exchange between them.
@@ -197,8 +197,10 @@ resources:
     policy:
       exchange:
         # restrict who may exchange for the Broker — only the MCP server
-        allowed_client_ids: ["mcp-server-prod"]
+        allowed_client_ids: ["<mcp-server-client-id>"]
 ```
+
+The Broker resource also needs a `broker_providers` entry for `github`, `data_encryption`, `connect.state_secret` and `policy.connect.allowed_return_urls`; see [Connecting providers](../guides/upstream-providers/connecting-providers.md).
 
 Then create the fronting link via the admin API (cited against [`POST /admin/fronting`](../reference/http-api.md#http-admin-fronting-create)):
 
@@ -207,8 +209,8 @@ curl -X POST http://localhost:9001/admin/fronting \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "source_slug": "mcp-server-prod",
-    "target_slug": "github",
+    "source": "mcp-server-prod",
+    "target": "github",
     "scope_map": {
       "tools/summarize_my_prs": ["repo", "read:user"]
     }

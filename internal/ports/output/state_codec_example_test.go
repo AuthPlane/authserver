@@ -19,6 +19,8 @@ import (
 //
 // NOT used in production. Demonstrates that the port shape supports
 // Extra-bearing implementations without OSS needing to know about them.
+// As a test double it is exempt from the port's confidentiality rule: its
+// plain JSON exposes Verifier and BrowserNonce, which a real codec must not.
 type requestIDCodec struct{}
 
 func (c *requestIDCodec) Encode(_ context.Context, s output.State) ([]byte, error) {

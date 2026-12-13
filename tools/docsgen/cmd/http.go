@@ -989,7 +989,7 @@ var routeBodyHints = map[string]string{ //nolint:gosec // G101: literal example 
 		"**Response 201** — JSON {{dto:createClientResponse}}; `client_secret` is shown ONCE.\n\n" +
 		"**Errors** — 400 `invalid_request`, 401 `invalid_admin_key`, 409 `client_exists`.\n",
 
-	"GET /admin/clients":                     "**Response 200** — JSON array of {{dto:clientView}}.\n",
+	"GET /admin/clients":                     "**Query** — `limit` 1..500 (default 50), `offset` 0 or more; anything else is a 400.\n\n**Response 200** — JSON array of {{dto:clientView}}.\n",
 	"GET /admin/clients/{id}":                "**Response 200** — JSON {{dto:clientView}}. 404 `client_not_found`.\n",
 	"PATCH /admin/clients/{id}":              "**Request** — JSON {{dto:updateClientRequest}} (pointer fields → partial update). **Response 200** — {{dto:clientView}}.\n",
 	"POST /admin/clients/{id}/rotate-secret": "**Response 200** — JSON {{dto:rotateSecretResponse}}; secret shown once.\n",
@@ -1003,7 +1003,7 @@ var routeBodyHints = map[string]string{ //nolint:gosec // G101: literal example 
 	"GET /admin/users/{id}":           "**Response 200** — {{dto:userView}}.\n",
 	"PATCH /admin/users/{id}":         "**Request** — JSON {{dto:updateUserRequest}}. **Response 200** — {{dto:userView}}.\n",
 	"DELETE /admin/users/{id}":        "**Response 204** — no body.\n",
-	"GET /admin/users/{id}/tokens":    "**Response 200** — `{ tokens: [...] }` (issuance summary; see `api/admin/handlers.go`).\n",
+	"GET /admin/users/{id}/tokens":    "**Query** — `limit` 1..500 (default 50), `offset` 0 or more; anything else is a 400.\n\n**Response 200** — `{ tokens: [...] }` (issuance summary; see `api/admin/handlers.go`).\n",
 	"DELETE /admin/users/{id}/tokens": "**Response 200** — JSON `{ revoked: N }`.\n",
 	"PATCH /admin/users/{id}/disable": "**Response 200** — JSON {{dto:statusResponse}}.\n",
 	"PATCH /admin/users/{id}/enable":  "**Response 200** — JSON {{dto:statusResponse}}.\n",
@@ -1049,8 +1049,9 @@ var routeBodyHints = map[string]string{ //nolint:gosec // G101: literal example 
 
 	"POST /oauth/register":   "**Request** — RFC 7591 client metadata JSON. **Response 201** — registered client metadata.\n",
 	"POST /oauth/revoke":     "**Request** — form-encoded `token` + `token_type_hint`. **Response 200** — empty body (RFC 7009), also for an unknown, foreign or already revoked token. **Response 400** — `invalid_request` when the form body is unreadable or larger than 64 KB, or `token` is missing. **Response 401** — `invalid_client` with `WWW-Authenticate: Basic` when client authentication fails. **Response 503** — `temporarily_unavailable` with `Retry-After`: a store could not record the revocation, so the token may still be valid and the client should retry (RFC 7009 §2.2.1).\n",
-	"POST /oauth/introspect": "**Request** — form-encoded `token`. **Response 200** — RFC 7662 introspection response.\n",
+	"POST /oauth/introspect": "**Request** — form-encoded `token`, with client authentication. **Response 200** — RFC 7662 introspection response, sent with `Cache-Control: no-store` and `Pragma: no-cache`. **Response 401** — `invalid_client` with `WWW-Authenticate` when client authentication fails.\n",
 	"GET /oauth/authorize":   "Query-string parameters per RFC 6749 §4.1.1 + PKCE (`code_challenge`, `code_challenge_method=S256`). Redirects to `/consent` after login.\n",
+	"GET /oidc/start":        "Starts upstream sign-in: redirects (302) to the configured identity provider. `redirect` is the post-login target (default `/`), at most 944 bytes; a longer one is refused with 400 before any cookie is set. The upstream `state` is sealed (AES-256-GCM), so neither the PKCE verifier nor the browser-binding value is readable in the URL. The browser-binding cookie is `__Host-authserver_oidc_state` (`Path=/`) when the session cookie is `Secure` (always on an HTTPS deployment), `authserver_oidc_state` otherwise; `/oidc/callback` refuses a request that carries two cookies of that name.\n\n**Errors** — 400 HTML error page when the redirect parameter exceeds 944 bytes; 500 HTML error page when the session cookie settings cannot be read.\n",
 
 	"GET /.well-known/jwks.json":                  "**Response 200** — JWKS document (public keys only): the current signing key and at most one previous key, or `{\"keys\":[]}` until the first key exists. Cache-Control `public, max-age=3600`. The server caches the document for up to 60 seconds, and reloads it before signing with a key it does not carry.\n",
 	"GET /.well-known/oauth-authorization-server": "**Response 200** — RFC 8414 metadata. Body shape: see `asMetadata` struct in `api/public/wellknown/dto.go`.\n",

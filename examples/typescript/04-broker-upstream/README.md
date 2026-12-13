@@ -103,7 +103,8 @@ describe what's happening so you can reproduce the flow by hand.
 2. **Register the Broker provider.** A Broker provider is the AS-side
    record of an upstream OAuth provider's authorize/token URLs and the
    client_secret env-var name. Verified against
-   [`POST /admin/broker-providers`](../../../docs/reference/http-api.md#http-admin-broker-providers-create):
+   [`POST /admin/broker-providers`](../../../docs/reference/http-api.md#http-admin-broker-providers-create).
+   The secret reference must be a `CONNECTOR_*` env-var name; this example never resolves it, so `CONNECTOR_GITHUB_STUB_SECRET` need not be set:
 
    ```bash
    curl -sS -X POST http://localhost:9001/admin/broker-providers \
@@ -115,7 +116,7 @@ describe what's happening so you can reproduce the flow by hand.
        "protocol": "oauth",
        "config_data": {
          "client_id": "Iv1.fakeoauthapp_abc123",
-         "client_secret_ref": "AUTHPLANE_ADMIN_API_KEY",
+         "client_secret_ref": "CONNECTOR_GITHUB_STUB_SECRET",
          "authorize_url": "https://github.example.invalid/login/oauth/authorize",
          "token_url": "https://github.example.invalid/login/oauth/access_token"
        }

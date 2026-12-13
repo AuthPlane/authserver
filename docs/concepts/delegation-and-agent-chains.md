@@ -153,10 +153,10 @@ get `agent_id` either way.
 ```
 With max_chain_depth = 4:
 User → Agent A → Agent B → Agent C → Agent D   ✅ allowed (depth 4)
-User → Agent A → Agent B → Agent C → Agent D → Agent E   ❌ rejected with chain_too_deep
+User → Agent A → Agent B → Agent C → Agent D → Agent E   ❌ rejected: 403 access_denied ("delegation chain depth exceeds maximum allowed"; metric reason chain_too_deep)
 ```
 
-The default is 4. Increase only if you have a real need; deep chains are
+The default is 5 (allowed range 1-10). Increase only if you have a real need; deep chains are
 hard to audit and reason about. Per Authplane convention, the
 `agent_chain` list itself is capped at 8 entries with truncation of the
 oldest, but `max_chain_depth` should catch problems earlier.

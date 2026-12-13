@@ -20,7 +20,7 @@ This file follows the [llms.txt](https://llmstxt.org/) convention so AI agents c
 
 - Go: `github.com/authplane/go-sdk/core`, `/mcp`, `/http`, `/mark3labs` ([repo](https://github.com/authplane/go-sdk)) — one module per adapter; the repo root is not a module, so pin the one you import.
 - TypeScript: `@authplane/sdk`, `@authplane/mcp`, `@authplane/fastmcp`, `@authplane/hono`, `@authplane/nestjs` (npm) — ESM-only, Node.js 22+; `@authplane/sdk` exports `./core` and `./auth`, with no root entry point.
-- Python: `authplane-sdk`, `authplane-mcp`, `authplane-fastmcp` (PyPI) — requires Python 3.12+; the import name is `authplane`.
+- Python: `authplane-sdk`, `authplane-mcp`, `authplane-fastmcp` (PyPI) — requires Python 3.11+ (the examples use 3.12); the import name is `authplane`.
 - Java: `ai.authplane.sdk:authplane-sdk`, `:authplane-mcp`, `:authplane-spring` (Maven Central) — requires Java 21+.
 - C#: `Authplane.Sdk`, `Authplane.Mcp` (NuGet) — targets `net8.0` and `net10.0`.
 
@@ -67,7 +67,7 @@ These are regenerated from source by `make docs-gen`; never infer wire shapes fr
 
 ## Guides — deploy & operate
 
-- [Deploy index](docs/guides/deploy/README.md): Docker Compose · Helm · systemd · cross-cutting rules.
+- [Deploy index](docs/guides/deploy/README.md): Docker Compose · Helm · Kubernetes (raw manifests, kind) · systemd · cross-cutting rules.
 - [Operate index](docs/guides/operate/README.md): admin CLI · key rotation · audit · runbook.
 - [Observability (Prometheus + OTel)](docs/guides/deploy/observability-prometheus-otel.md): metrics, traces, alerts.
 
@@ -76,4 +76,4 @@ These are regenerated from source by `make docs-gen`; never infer wire shapes fr
 - [Topology decision tree](docs/topologies/): pick a deployment shape.
 - [Contribute](docs/contribute/): repo tour, hexagonal layers, add an upstream provider, add a grant type.
 - [Examples catalog](examples/README.md): full ladder with cross-language tier matrix.
-- [Standards inventory](README.md#standards--specifications): RFC list (OAuth 2.1, OIDC, DPoP, PAR, JWT Bearer, Token Exchange, RFC 8707, ...).
+- [Standards inventory](README.md#standards--specifications): RFC list (OAuth 2.1, OIDC, DPoP, JWT Bearer, Token Exchange, RFC 8707, ...).

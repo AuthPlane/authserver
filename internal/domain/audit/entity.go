@@ -135,6 +135,26 @@ const (
 	ActionUserDeleted Action = "user.deleted"
 	// ActionForceLogout records a forced user logout event.
 	ActionForceLogout Action = "user.force_logout"
+	// ActionClientReactivated records an admin reactivating a suspended client.
+	ActionClientReactivated Action = "client.reactivated"
+	// ActionUserEnabled records an admin re-enabling a disabled user.
+	ActionUserEnabled Action = "user.enabled"
+	// ActionXAAIDPRegistered records a trusted IdP registered for XAA.
+	ActionXAAIDPRegistered Action = "xaa.idp_registered"
+	// ActionXAAIDPUpdated records a change to a trusted IdP (name, enabled).
+	ActionXAAIDPUpdated Action = "xaa.idp_updated"
+	// ActionXAAIDPDeleted records a trusted IdP removed.
+	ActionXAAIDPDeleted Action = "xaa.idp_deleted"
+	// ActionXAAPolicyCreated records an XAA policy created.
+	ActionXAAPolicyCreated Action = "xaa.policy_created"
+	// ActionXAAPolicyUpdated records an XAA policy changed.
+	ActionXAAPolicyUpdated Action = "xaa.policy_updated"
+	// ActionXAAPolicyDeleted records an XAA policy removed.
+	ActionXAAPolicyDeleted Action = "xaa.policy_deleted"
+	// ActionXAAMappingCreated records an XAA subject mapping created.
+	ActionXAAMappingCreated Action = "xaa.mapping_created"
+	// ActionXAAMappingDeleted records an XAA subject mapping removed.
+	ActionXAAMappingDeleted Action = "xaa.mapping_deleted"
 	// ActionDCRModeUpdated records a DCR mode update event.
 	ActionDCRModeUpdated Action = "dcr.mode_updated"
 

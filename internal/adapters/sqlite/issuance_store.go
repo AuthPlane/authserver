@@ -189,6 +189,43 @@ func (s *IssuanceStore) RevokeFamily(ctx context.Context, userID, clientID, reso
 	return int(n), nil
 }
 
+// RevokeBySubject marks every live Mint issuance of the user, and every
+// token exchanged from one, as revoked. Same lineage walk as RevokeFamily,
+// rooted at every row whose subject is the user.
+func (s *IssuanceStore) RevokeBySubject(ctx context.Context, userID string) (int, error) {
+	ctx, span := s.tracer.Start(ctx, "SQLite.IssuanceRevokeBySubject")
+	defer span.End()
+	start := time.Now()
+
+	now := formatTime(time.Now().UTC())
+	res, err := dbOrTx(ctx, s.db).ExecContext(ctx,
+		`WITH RECURSIVE lineage(jti) AS (
+		    SELECT jti FROM issuances
+		     WHERE subject_user_id = ? AND backend_kind = 'mint' AND jti IS NOT NULL
+		    UNION
+		    SELECT i.jti FROM issuances i
+		      JOIN lineage l ON i.parent_jti = l.jti
+		     WHERE i.backend_kind = 'mint' AND i.jti IS NOT NULL
+		 )
+		 UPDATE issuances
+		    SET revoked_at = ?
+		  WHERE jti IN (SELECT jti FROM lineage)
+		    AND backend_kind = 'mint' AND revoked_at IS NULL`,
+		userID, now,
+	)
+	s.recordDB(ctx, "issuance_revoke_by_subject", start)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return 0, fmt.Errorf("revoke user issuances: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected: %w", err)
+	}
+	return int(n), nil
+}
+
 // ListForUser returns issuances for the user issued at/after since,
 // newest first.
 func (s *IssuanceStore) ListForUser(ctx context.Context, userID string, since time.Time) ([]*resource.Issuance, error) {

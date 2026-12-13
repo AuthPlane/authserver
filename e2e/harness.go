@@ -81,6 +81,7 @@ type TestHarness struct {
 	AdminAPIKey string
 
 	// Internal stores for test helpers.
+	userStore     output.UserStore
 	clientStore   output.ClientStore
 	issuanceStore output.IssuanceStore
 
@@ -218,6 +219,18 @@ type HarnessConfig struct {
 	// which the filter refuses, so every scenario needs it off. A probe
 	// exercising the dial-time gate flips this on.
 	CIMDDisallowPrivateAddresses bool
+
+	// BrokerSSRFGuard wires the Broker adapters as serve does: the
+	// SSRF-guarded client from brokerproto.NewHTTPClient and no
+	// WithAllowLoopback. The harness default (false) keeps the plain client
+	// and the loopback test option, since its mock upstreams listen on
+	// loopback. With it on, the loopback mock upstream is reachable only
+	// when ConnectAllowPrivateAddresses is also set.
+	BrokerSSRFGuard bool
+	// ConnectAllowPrivateAddresses sets connect.allow_private_addresses:
+	// with BrokerSSRFGuard, the broker client allows private addresses
+	// except link-local and the adapters get WithAllowPrivateAddresses.
+	ConnectAllowPrivateAddresses bool
 	// CIMDCacheTTL sets cimd.cache_ttl, the ceiling on how long a fetched
 	// metadata document is cached. Zero means the harness default (5m).
 	CIMDCacheTTL time.Duration
@@ -251,6 +264,13 @@ type HarnessConfig struct {
 	// and facade: /oidc/start and /oidc/callback are served, and ID tokens are
 	// verified by the real verifier. nil leaves federation off, as before.
 	OIDC *MockOIDCProvider
+
+	// OAuth2 wires plain OAuth 2.0 upstream login (oidc.protocol: oauth2)
+	// against this Facebook-shaped provider with the Facebook recipe's
+	// settings. Mutually exclusive with OIDC.
+	OAuth2 *MockFacebook
+	// OAuth2AppsecretProof sets oidc.userinfo_appsecret_proof for OAuth2.
+	OAuth2AppsecretProof bool
 }
 
 // ConnectorConfig configures a mock upstream connector for E2E connection tests.
@@ -302,7 +322,9 @@ func NewTestHarness(t *testing.T, hcfg HarnessConfig) *TestHarness {
 		t.Fatalf("create key store: %v", err)
 	}
 
-	// 3. Services — mirrors cmd/authserver/main.go runServe() exactly.
+	// 3. Services — mirrors cmd/authserver/serve.go runServe(), except that
+	// the DCR mode is the harness's own (static), not read from runtime
+	// settings.
 	jwksSvc := services.NewJWKSService(keyStore, cache.NewMemory[*jose.JSONWebKeySet](), "ES256", obs.WithComponent("jwks"))
 	// The server creates its signing key at startup; the JWKS endpoint no
 	// longer does.
@@ -405,9 +427,24 @@ func NewTestHarness(t *testing.T, hcfg HarnessConfig) *TestHarness {
 	// brokerproto adapters wire unconditionally ( registry-or-bust).
 	bpRegistry := brokerproto.NewRegistry()
 	bpHTTPClient := &http.Client{Timeout: 10 * time.Second}
-	if regErr := bpRegistry.Register(brokerprotooauth.New(
-		bpHTTPClient, harnessSecretResolver{}, brokerprotooauth.WithAllowLoopback(true),
+	oauthOpts := []brokerprotooauth.Option{
+		brokerprotooauth.WithAllowLoopback(true),
 		brokerprotooauth.WithObservability(obs.WithComponent("broker-oauth")),
+	}
+	saOpts := []brokerprotoserviceaccount.Option{
+		brokerprotoserviceaccount.WithObservability(obs.WithComponent("broker-service-account")),
+	}
+	if hcfg.BrokerSSRFGuard {
+		// Same wiring as cmd/authserver/serve.go.
+		bpHTTPClient = brokerproto.NewHTTPClient(hcfg.ConnectAllowPrivateAddresses)
+		oauthOpts = []brokerprotooauth.Option{brokerprotooauth.WithObservability(obs.WithComponent("broker-oauth"))}
+		if hcfg.ConnectAllowPrivateAddresses {
+			oauthOpts = append(oauthOpts, brokerprotooauth.WithAllowPrivateAddresses())
+			saOpts = append(saOpts, brokerprotoserviceaccount.WithAllowPrivateAddresses())
+		}
+	}
+	if regErr := bpRegistry.Register(brokerprotooauth.New(
+		bpHTTPClient, harnessSecretResolver{}, oauthOpts...,
 	)); regErr != nil {
 		t.Fatalf("register brokerproto/oauth adapter: %v", regErr)
 	}
@@ -415,8 +452,7 @@ func NewTestHarness(t *testing.T, hcfg HarnessConfig) *TestHarness {
 		t.Fatalf("register brokerproto/apikey adapter: %v", regErr)
 	}
 	if regErr := bpRegistry.Register(brokerprotoserviceaccount.New(
-		bpHTTPClient, harnessSecretResolver{},
-		brokerprotoserviceaccount.WithObservability(obs.WithComponent("broker-service-account")),
+		bpHTTPClient, harnessSecretResolver{}, saOpts...,
 	)); regErr != nil {
 		t.Fatalf("register brokerproto/serviceaccount adapter: %v", regErr)
 	}
@@ -463,6 +499,7 @@ func NewTestHarness(t *testing.T, hcfg HarnessConfig) *TestHarness {
 		obs.WithComponent("admin"), auditSvc,
 		services.WithMachineTokenStore(stores.MachineToken),
 		services.WithRevocationStore(stores.Revocation),
+		services.WithUserIssuanceStore(stores.Issuance),
 		services.WithEnabledGrants(grantsProvider),
 	)
 
@@ -783,7 +820,7 @@ func NewTestHarness(t *testing.T, hcfg HarnessConfig) *TestHarness {
 		subjectMappingSvc = services.NewSubjectMappingService(
 			stores.SubjectMapping, stores.IDP, userStore,
 			obs.WithComponent("subject-mapping"),
-		)
+		).WithAudit(auditSvc)
 
 		jwtBearerSvc.WithPolicy(xaaPolicySvc, subjectMappingSvc)
 
@@ -826,6 +863,35 @@ func NewTestHarness(t *testing.T, hcfg HarnessConfig) *TestHarness {
 	// production adapter + facade, state codec keyed off the session secret.
 	// The adapter's SSRF-safe client refuses loopback, so the harness injects
 	// a plain one (the mock provider is an httptest server).
+	if hcfg.OAuth2 != nil {
+		fb := hcfg.OAuth2
+		oidcConfig := static.NewOIDCConfigProvider(output.OIDCConfig{
+			Enabled:                 true,
+			Protocol:                "oauth2",
+			ClientID:                fb.ClientID,
+			ClientSecret:            []byte(fb.ClientSecret),
+			RedirectURI:             issuerURL + "/oidc/callback",
+			Scopes:                  []string{"email", "public_profile"},
+			IncludeGroupsScope:      true, // ignored under oauth2
+			AuthorizationEndpoint:   fb.AuthorizationEndpoint(),
+			TokenEndpoint:           fb.TokenEndpoint(),
+			UserinfoEndpoint:        fb.UserinfoEndpoint(),
+			TokenEndpointAuthMethod: "client_secret_post",
+			UserinfoAppsecretProof:  hcfg.OAuth2AppsecretProof,
+			ClaimSubject:            "id",
+		})
+		oidcProvider := adapteroidc.New(oidcConfig, static.NewConfigSecretBackendInline(), obs.WithComponent("oidc"),
+			adapteroidc.WithHTTPClient(&http.Client{
+				Timeout:   10 * time.Second,
+				Transport: fb.Tap(http.DefaultTransport),
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}))
+		deps.OIDC = services.NewOIDCFacade(oidcProvider, userStore, obs.WithComponent("oidc-facade"), auditSvc)
+		sessionSecret, _ := harnessSessionSecret{}.Secret(context.Background())
+		deps.StateCodec = static.NewStateCodec(static.NewStateCodecConfigProvider(apishared.DeriveKey(sessionSecret, "oidc-state")))
+	}
 	if hcfg.OIDC != nil {
 		oidcConfig := static.NewOIDCConfigProvider(output.OIDCConfig{
 			Enabled:      true,
@@ -917,6 +983,7 @@ func NewTestHarness(t *testing.T, hcfg HarnessConfig) *TestHarness {
 		AdminAPI:             adminTS,
 		AdminAPIKey:          harnessAdminAPIKey,
 		obs:                  obs,
+		userStore:            userStore,
 		clientStore:          stores.Client,
 		issuanceStore:        stores.Issuance,
 		encryptor:            encryptor,
@@ -2612,6 +2679,17 @@ func extractRedirectParamForFlowC1(location string) string {
 // the harness used to populate via direct store writes.
 func (h *TestHarness) RunFlowConnect(email, password, providerSlug string) {
 	h.T.Helper()
+	if status, body := h.RunFlowConnectCallback(email, password, providerSlug); status != http.StatusFound {
+		h.T.Fatalf("RunFlowConnect(%s): callback status = %d, want 302; body=%s", providerSlug, status, body)
+	}
+}
+
+// RunFlowConnectCallback drives the same /connect dance as RunFlowConnect up
+// to the callback and returns the callback's status and body instead of
+// failing on a non-302, for scenarios where the server must refuse the code
+// exchange (an upstream it may not reach).
+func (h *TestHarness) RunFlowConnectCallback(email, password, providerSlug string) (int, string) {
+	h.T.Helper()
 	httpClient := h.NewClient()
 	h.Login(httpClient, email, password, "")
 
@@ -2657,11 +2735,8 @@ func (h *TestHarness) RunFlowConnect(email, password, providerSlug string) {
 		h.T.Fatalf("RunFlowConnect(%s): GET callback %s: %v", providerSlug, callbackLoc, err)
 	}
 	defer callbackResp.Body.Close()
-	if callbackResp.StatusCode != http.StatusFound {
-		body, _ := io.ReadAll(callbackResp.Body)
-		h.T.Fatalf("RunFlowConnect(%s): callback status = %d, want 302; body=%s",
-			providerSlug, callbackResp.StatusCode, body)
-	}
+	body, _ := io.ReadAll(callbackResp.Body)
+	return callbackResp.StatusCode, string(body)
 }
 
 // XAAPolicySpec is the wire body of POST /admin/xaa/policies. Empty slices
@@ -2724,4 +2799,20 @@ func (h *TestHarness) AdminSetIDPEnabled(idpID string, enabled bool) {
 		raw, _ := io.ReadAll(resp.Body)
 		h.T.Fatalf("PUT /admin/idps/%s: status %d, body %s", idpID, resp.StatusCode, raw)
 	}
+}
+
+// FederatedUser returns the user federated with the upstream subject sub, or
+// nil when none exists.
+func (h *TestHarness) FederatedUser(sub string) *user.User {
+	u, err := h.userStore.GetByProviderSub(context.Background(), user.ProviderOIDC, sub)
+	if err != nil {
+		return nil
+	}
+	return u
+}
+
+// UserCount is the number of users in the store.
+func (h *TestHarness) UserCount() int {
+	n, _ := h.userStore.Count(context.Background())
+	return n
 }

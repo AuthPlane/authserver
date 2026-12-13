@@ -81,7 +81,7 @@ release:
 
     Self-hosted OAuth 2.1 Authorization Server for the Model Context Protocol.
   footer: |
-    **Full Changelog**: https://github.com/authplane/authserver/compare/{{ .PreviousTag }}...{{ .Tag }}
+    **Full Changelog**: https://github.com/AuthPlane/authserver/compare/{{ .PreviousTag }}...{{ .Tag }}
 
 dockers:
   - id: amd64
@@ -94,7 +94,7 @@ dockers:
       - "--platform=linux/amd64"
       - "--label=org.opencontainers.image.title={{ .ProjectName }}"
       - "--label=org.opencontainers.image.version={{ .Version }}"
-      - "--label=org.opencontainers.image.source=https://github.com/authplane/authserver"
+      - "--label=org.opencontainers.image.source=https://github.com/AuthPlane/authserver"
       - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
       - "--label=org.opencontainers.image.created={{ .Date }}"
 
@@ -108,7 +108,7 @@ dockers:
       - "--platform=linux/arm64"
       - "--label=org.opencontainers.image.title={{ .ProjectName }}"
       - "--label=org.opencontainers.image.version={{ .Version }}"
-      - "--label=org.opencontainers.image.source=https://github.com/authplane/authserver"
+      - "--label=org.opencontainers.image.source=https://github.com/AuthPlane/authserver"
       - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
       - "--label=org.opencontainers.image.created={{ .Date }}"
 

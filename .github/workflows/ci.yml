@@ -127,6 +127,25 @@ jobs:
           go-version-file: go.mod
       - run: make check-imports
 
+  helm-chart:
+    name: Helm Chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.22.2
+      - name: Lint and render with every CI values file
+        run: |
+          set -euo pipefail
+          helm lint --strict charts/authplane
+          helm template ci charts/authplane > /dev/null
+          for f in charts/authplane/ci/*.yaml; do
+            echo "== $f"
+            helm lint --strict charts/authplane -f "$f"
+            helm template ci charts/authplane -f "$f" > /dev/null
+          done
+
   ui-build:
     name: Admin UI Build
     runs-on: ubuntu-latest

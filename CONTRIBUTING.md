@@ -33,11 +33,11 @@ Authplane is genuinely open source. The AGPL-3.0 license guarantees your right t
 
 You are also very welcome to:
 
-- 🐛 **Report bugs** — open an [issue](https://github.com/authplane/authserver/issues).
+- 🐛 **Report bugs** — open an [issue](https://github.com/AuthPlane/authserver/issues).
 - 🔒 **Report security vulnerabilities** — follow [SECURITY.md](SECURITY.md). Please
   do **not** disclose security issues in public issues or discussions.
 - 💬 **Ask questions or share feedback** — start a
-  [discussion](https://github.com/authplane/authserver/discussions).
+  [discussion](https://github.com/AuthPlane/authserver/discussions).
 - 🍴 **Fork it** — and build on it under the AGPL-3.0 license.
 
 ## Building from source
@@ -47,7 +47,7 @@ build and modify it. To build and test locally:
 
 ### Prerequisites
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Docker (for PostgreSQL / Vault integration tests)
 
 ### Build & test
@@ -67,10 +67,10 @@ make run                # SQLite dev mode
 make run-postgres       # PostgreSQL (docker-compose)
 ```
 
-For the repository map, architecture, and internal conventions, see
-[AGENTS.md](AGENTS.md).
+For the repository map, architecture and conventions, see
+[docs/contribute/](docs/contribute/).
 
 ## Questions?
 
-Open a [discussion](https://github.com/authplane/authserver/discussions) — we're
+Open a [discussion](https://github.com/AuthPlane/authserver/discussions) — we're
 happy to help.

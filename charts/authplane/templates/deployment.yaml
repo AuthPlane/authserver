@@ -1,3 +1,9 @@
+{{- if not (hasSuffix ":9000" (toString .Values.config.server.address)) }}
+{{- fail "config.server.address must listen on port 9000: the chart's container port, Service, probes and NetworkPolicy use 9000. Change service.port to publish another port." }}
+{{- end }}
+{{- if and .Values.config.admin.enabled (not (hasSuffix ":9001" (toString .Values.config.admin.address))) }}
+{{- fail "config.admin.address must listen on port 9001: the chart's container port, admin Service, ServiceMonitor and NetworkPolicy use 9001. Change service.adminPort to publish another port." }}
+{{- end }}
 {{- /*
 Fail fast on AES-master misconfigurations that would otherwise present as
 CrashLoopBackOff with an opaque "secret not found" at pod start. The data
@@ -62,12 +68,16 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "authplane.serviceAccountName" . }}
+      {{- with .Values.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      {{- if eq (toString .Values.config.storage.driver) "postgres" }}
+      {{- if and (eq (toString .Values.config.storage.driver) "postgres") (include "authplane.postgresHost" .) }}
       initContainers:
         - name: wait-for-postgres
-          image: busybox:1.37
+          image: {{ printf "%s:%s" .Values.waitImage.repository .Values.waitImage.tag | quote }}
+          imagePullPolicy: {{ .Values.waitImage.pullPolicy }}
           command:
             - sh
             - -c
@@ -121,7 +131,7 @@ spec:
                 secretKeyRef:
                   {{- if .Values.postgresql.enabled }}
                   name: {{ .Values.postgresql.auth.existingSecret | default (printf "%s-postgresql" .Release.Name) }}
-                  key: {{ if .Values.postgresql.auth.existingSecret }}password{{ else }}password{{ end }}
+                  key: password
                   {{- else }}
                   name: {{ printf "%s-extdb" (include "authplane.fullname" .) }}
                   key: password
@@ -194,14 +204,38 @@ spec:
               value: {{ .Values.vault.dataEncryption.keyName | quote }}
             - name: AUTHPLANE_DATA_ENCRYPTION_VAULT_AUTH_METHOD
               value: {{ .Values.vault.dataEncryption.auth.method | quote }}
+            {{- $encAuth := .Values.vault.dataEncryption.auth }}
+            {{- $encCreds := or .Values.vault.dataEncryption.existingSecret (and (eq $encAuth.method "token") $encAuth.token) (and (eq $encAuth.method "approle") (or $encAuth.approle.roleId $encAuth.approle.secretId)) }}
             {{- if eq .Values.vault.dataEncryption.auth.method "token" }}
             - name: AUTHPLANE_DATA_ENCRYPTION_VAULT_TOKEN_ENV
               value: {{ .Values.vault.dataEncryption.auth.tokenEnv | quote }}
+            {{- if $encCreds }}
+            - name: {{ required "vault.dataEncryption.auth.tokenEnv must name the variable that carries the Vault token" .Values.vault.dataEncryption.auth.tokenEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "authplane.vaultEncryptionSecretName" . }}
+                  key: vault-token
+            {{- end }}
             {{- else if eq .Values.vault.dataEncryption.auth.method "approle" }}
             - name: AUTHPLANE_DATA_ENCRYPTION_VAULT_ROLE_ID_ENV
               value: {{ .Values.vault.dataEncryption.auth.approle.roleIdEnv | quote }}
             - name: AUTHPLANE_DATA_ENCRYPTION_VAULT_SECRET_ID_ENV
               value: {{ .Values.vault.dataEncryption.auth.approle.secretIdEnv | quote }}
+            {{- if $encCreds }}
+            {{- if eq $encAuth.approle.roleIdEnv $encAuth.approle.secretIdEnv }}
+            {{- fail "vault.dataEncryption.auth.approle.roleIdEnv and secretIdEnv must be two different variable names" }}
+            {{- end }}
+            - name: {{ required "vault.dataEncryption.auth.approle.roleIdEnv must name the variable that carries the AppRole role ID" .Values.vault.dataEncryption.auth.approle.roleIdEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "authplane.vaultEncryptionSecretName" . }}
+                  key: vault-approle-role-id
+            - name: {{ required "vault.dataEncryption.auth.approle.secretIdEnv must name the variable that carries the AppRole secret ID" .Values.vault.dataEncryption.auth.approle.secretIdEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "authplane.vaultEncryptionSecretName" . }}
+                  key: vault-approle-secret-id
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- with .Values.extraEnv }}

@@ -156,7 +156,7 @@ func (b *BrokerIssuer) Issue(ctx context.Context, req IssueRequest) (*IssueRespo
 
 	// 2. Map fine scopes → upstream scopes via the resource catalog and
 	// enforce the broker-side bound:
-	//   requested ⊆ resource.Scopes[].Upstream  (lookup)
+	//   requested ⊆ resource.Scopes[].UpstreamName()  (lookup)
 	//   upstream  ⊆ grant.ScopesGranted          (consent)
 	upstreamScopes, err := mapToUpstreamScopes(req.Resource, req.Scopes)
 	if err != nil {
@@ -373,16 +373,14 @@ func brokerOwnerContext(userID, providerID string) string {
 	return "broker:" + userID + ":" + providerID
 }
 
-// mapToUpstreamScopes resolves each requested fine scope to its declared
-// upstream wire-format string from the resource catalog. A scope absent
-// from the catalog is treated as a caller bug and surfaces
-// domain.ErrScopeNotInCatalog. A catalog entry with an empty Upstream
-// field contributes no upstream scope (e.g. a Mint-only entry on a
-// shared-shape resource).
+// mapToUpstreamScopes resolves each requested fine scope to its upstream
+// scope string (resource.Scope.UpstreamName, the rule the protocol adapters
+// use for the upstream request). A scope absent from the catalog is treated
+// as a caller bug and surfaces domain.ErrScopeNotInCatalog.
 func mapToUpstreamScopes(res *resource.Resource, requested []string) ([]string, error) {
 	catalog := make(map[string]string, len(res.Scopes))
 	for _, sc := range res.Scopes {
-		catalog[sc.Name] = sc.Upstream
+		catalog[sc.Name] = sc.UpstreamName()
 	}
 	out := make([]string, 0, len(requested))
 	seen := make(map[string]struct{}, len(requested))
@@ -390,9 +388,6 @@ func mapToUpstreamScopes(res *resource.Resource, requested []string) ([]string, 
 		up, ok := catalog[fine]
 		if !ok {
 			return nil, fmt.Errorf("scope %q on resource %q: %w", fine, res.Slug, domain.ErrScopeNotInCatalog)
-		}
-		if up == "" {
-			continue
 		}
 		if _, dup := seen[up]; dup {
 			continue

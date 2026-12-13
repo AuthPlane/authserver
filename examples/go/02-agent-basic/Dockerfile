@@ -14,7 +14,7 @@ COPY main.go ./
 # CGO_ENABLED=0 produces a statically linked binary so distroless/static works.
 RUN CGO_ENABLED=0 go build -o /out/mcp-agent ./
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 
 COPY --from=builder /out/mcp-agent /usr/local/bin/mcp-agent
 

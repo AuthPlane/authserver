@@ -100,7 +100,7 @@ describe what's happening so you can reproduce the flow by hand.
 2. **Register a Broker provider.** The provider is the upstream identity
    the AS will (eventually) connect users to. We use a fake hostname
    because this example never actually drives the browser through
-   `/connect/<provider>`:
+   `/connect/<provider>`. The secret reference must be a `CONNECTOR_*` env-var name; this example never resolves it, so `CONNECTOR_GITHUB_STUB_SECRET` need not be set:
 
    ```bash
    curl -sS -X POST http://localhost:9001/admin/broker-providers \
@@ -112,7 +112,7 @@ describe what's happening so you can reproduce the flow by hand.
        "protocol": "oauth",
        "config_data": {
          "client_id": "stub-client-id",
-         "client_secret_ref": "AUTHPLANE_ADMIN_API_KEY",
+         "client_secret_ref": "CONNECTOR_GITHUB_STUB_SECRET",
          "authorize_url": "https://github-stub.example.invalid/login/oauth/authorize",
          "token_url":     "https://github-stub.example.invalid/login/oauth/access_token"
        }

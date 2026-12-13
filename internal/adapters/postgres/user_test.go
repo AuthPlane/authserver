@@ -14,3 +14,10 @@ func TestUserStore(t *testing.T) {
 		return testdata.SetupTestPGStores(t, pgContainerDSN).User
 	})
 }
+
+func TestUserStoreLock(t *testing.T) {
+	testdata.RunUserLockTests(t, func(t *testing.T) testdata.UserLockDeps {
+		st := testdata.SetupTestPGStores(t, pgContainerDSN)
+		return testdata.UserLockDeps{Users: st.User, Tokens: st.Token, Clients: st.Client, Tx: st.TransactionMgr}
+	})
+}

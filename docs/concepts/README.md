@@ -9,7 +9,7 @@ this primer; read in order if the topic is new.
 
 ## Reading order
 1. [What is Authplane](what-is-authplane.md) — the envelope.
-2. [Resources and scopes](resources-and-scopes.md) — Mint vs Broker vs Fronted.
+2. [Resources and scopes](resources-and-scopes.md) — Mint vs Broker, and fronting links.
 3. [Tokens and claims](tokens-and-claims.md) — JWT shape, agent_id, audience.
 4. [Identity and federation](identity-and-federation.md) — users, IdPs, OIDC, XAA.
 5. [Delegation and agent chains](delegation-and-agent-chains.md) — token exchange in plain terms.

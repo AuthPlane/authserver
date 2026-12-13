@@ -57,11 +57,11 @@ Refresh tokens, broker-grant rows, and the `postgres_key` signing-key blobs are 
 
 If you leave this unset and your driver requires one (Postgres key store, broker grants), boot fails with a `Validate()` error pointing at the missing field.
 
-### 4. Optional grants — flip on what your clients need
+### 4. Grants and their switches
 
-Three OAuth grants ship **off** to keep a fresh install minimal. Every machine-to-machine MCP integration needs at least `client_credentials`:
+Three OAuth grants ship **on**. Turn one off with its flag:
 
-| Flag | Env | Why an operator turns it on |
+| Flag | Env | Why an operator might turn it off |
 | --- | --- | --- |
 | [`client_credentials.enabled`](../../reference/configuration.md#config-client-credentials) | `AUTHPLANE_CLIENT_CREDENTIALS_ENABLED` | Any service-account / agent identity flow (RFC 6749 §4.4). |
 | [`dpop.enabled`](../../reference/configuration.md#config-dpop) | `AUTHPLANE_DPOP_ENABLED` | Sender-constrained tokens (RFC 9449). Recommended once your clients support it. |
@@ -84,7 +84,7 @@ per-proxy ceiling rather than a per-client one.
 
 | Secret | Required when | How |
 | --- | --- | --- |
-| `session.secret` ([`AUTHPLANE_SESSION_SECRET`](../../reference/env-vars.md)) | `server.issuer` is not localhost | `openssl rand -hex 32` (≥ 32 bytes) |
+| `session.secret` ([`AUTHPLANE_SESSION_SECRET`](../../reference/env-vars.md)) | `server.issuer` is not localhost | `openssl rand -hex 32` (min 16 chars) |
 | `admin.api_key` ([`AUTHPLANE_ADMIN_API_KEY`](../../reference/env-vars.md)) | admin enabled and issuer not localhost | `openssl rand -hex 32`. Min 16 chars; obvious defaults (`changeme`, `secret`, `password`, `dev-admin-key`, …) are rejected at boot. |
 | `connect.state_secret` | broker-providers / Connect flow | `openssl rand -hex 32`. Min 32 chars. |
 | `data_encryption.aes_master.key_env` target | `data_encryption.driver: aes_master` | `openssl rand -hex 32` (exactly 64 hex chars = 256-bit). |
@@ -160,7 +160,7 @@ encrypts signing keys with the `data_encryption` driver.)
 ```bash
 # 1. Config loads and listeners come up
 curl -fsS http://localhost:9000/health | jq .
-#   {"status":"ok"}  — see docs/reference/http-api.md#http-public-health
+#   {"status":"ok","time":"...","db":"ok"}  — see docs/reference/http-api.md#http-public-health
 
 # 2. Issuer is correct (matches server.issuer)
 curl -fsS http://localhost:9000/.well-known/oauth-authorization-server | jq -r .issuer
@@ -175,8 +175,8 @@ curl -fsS -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" \
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | Boot fails with `admin.api_key is required` | `server.issuer` is non-localhost and `AUTHPLANE_ADMIN_API_KEY` is empty or <16 chars | `openssl rand -hex 32`, then export. Default blocklist rejects `changeme`/`dev-admin-key`/etc. |
-| Boot fails with `session.secret is required` | Same issuer check, missing `AUTHPLANE_SESSION_SECRET` | Mint a 32-byte secret; min 32 chars. |
-| `unsupported_grant_type` for `client_credentials` | Feature flag still default-off | Set [`client_credentials.enabled: true`](../../reference/configuration.md#config-client-credentials) or `AUTHPLANE_CLIENT_CREDENTIALS_ENABLED=true`. |
+| Boot fails with `session.secret is required` | Same issuer check, missing `AUTHPLANE_SESSION_SECRET` | Mint a secret; min 16 chars. |
+| `unsupported_grant_type` for `client_credentials` | An operator set `client_credentials.enabled: false` | Remove it or set [`client_credentials.enabled: true`](../../reference/configuration.md#config-client-credentials) (or `AUTHPLANE_CLIENT_CREDENTIALS_ENABLED=true`). |
 | Browser MCP clients fail with CORS errors | `server.allowed_origins` is empty (logs a startup `WARN`) | Set [`AUTHPLANE_SERVER_ALLOWED_ORIGINS`](../../reference/env-vars.md) to your app origin (or `*` for dev). |
 | All tokens rejected by the MCP resource | `resources[].uri` does not exactly match the resource's PRM `resource` field | Audience is exact-string-matched; align both byte-for-byte. See [Connect MCP Server](../integrate/connect-mcp-server.md#resource-uri-mismatch). |
 | `data_encryption: missing key_env` at boot | Driver is `aes_master` but referenced env var unset | Generate 64-hex key and export via the env var named in `data_encryption.aes_master.key_env`. |

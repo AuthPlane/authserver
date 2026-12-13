@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -322,7 +323,10 @@ func (s *JWTBearerService) GrantJWTBearer(ctx context.Context, req input.JWTBear
 		}
 	}
 
-	if req.Scope != "" {
+	// A blank scope (only whitespace) is an omitted scope: it parses to
+	// nothing, and an empty request must never reach the policy step as
+	// "no request".
+	if strings.TrimSpace(req.Scope) != "" {
 		requestedScopes := scope.Parse(req.Scope)
 		if !requestedScopes.IsSubset(effectiveScopes) {
 			span.RecordError(domain.ErrInvalidScope)
@@ -351,10 +355,19 @@ func (s *JWTBearerService) GrantJWTBearer(ctx context.Context, req input.JWTBear
 			s.recordDenied(ctx, req.ClientID, "policy_denied")
 			return nil, policyErr
 		}
-		// Adopt the policy's decision. The set entering evaluation is never
-		// empty — step 11 refuses a client with no registered scope — so the
-		// policy can only narrow it, never supply scopes the client lacks.
-		effectiveScopes = decision.EffectiveScope
+		// Adopt the policy's decision, held to the set that entered it (the
+		// client's scopes, the assertion and the request), so a policy can
+		// only narrow it and never supply scopes the client or the
+		// assertion lack. The empty check is defense in depth: the set entering
+		// evaluation is never empty, and a policy returns it whole or refuses.
+		narrowed := decision.EffectiveScope.Intersect(effectiveScopes)
+		if narrowed.IsEmpty() {
+			span.RecordError(domain.ErrInvalidScope)
+			span.SetStatus(codes.Error, "policy leaves no scope within the client and assertion")
+			s.recordDenied(ctx, req.ClientID, "invalid_scope")
+			return nil, domain.ErrInvalidScope
+		}
+		effectiveScopes = narrowed
 	}
 
 	// 14. Validate DPoP proof if present (RFC 9449).
@@ -394,7 +407,15 @@ func (s *JWTBearerService) GrantJWTBearer(ctx context.Context, req input.JWTBear
 				reason = "subject_inactive"
 			}
 			span.SetStatus(codes.Error, reason)
-			s.recordDenied(ctx, req.ClientID, reason)
+			// A store that could not be read refused nobody: only a refusal
+			// (a domain error) is audited and counted as a denial.
+			var refusal domain.Error
+			if errors.As(mapErr, &refusal) {
+				s.recordDenied(ctx, req.ClientID, reason)
+			} else {
+				s.logger.ErrorContext(ctx, "jwt_bearer: subject resolution failed",
+					"client_id", req.ClientID, "idp_id", idp.ID, "error", mapErr)
+			}
 			return nil, mapErr
 		}
 		sub = resolvedSub

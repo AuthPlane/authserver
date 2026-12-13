@@ -12,7 +12,7 @@ The single command you must run before `git push`. From the
 [`Makefile`](../../Makefile):
 
 ```
-ci-local: build lint check-imports check-drift check-oss test-unit test-integration coverage-check vulncheck
+ci-local: build lint check-imports test-unit test-integration coverage-check vulncheck
 ```
 
 It runs, in order:
@@ -21,18 +21,15 @@ It runs, in order:
 |---|---|---|
 | Build | `make build` | The binary compiles with `CGO_ENABLED=0` |
 | Lint | `make lint` (`golangci-lint v2.11+`) | Style + static-analysis violations |
-| Import boundaries | `make check-imports` | Hexagonal layer violations + Gate 0 + Gate 1 + Gate 2 |
-| Drift gates | `make check-drift` | A metric, audit action, env var or quoted log message that exists in code but not in its consumer (dashboard, catalog, reference, runbook), or the reverse — see `scripts/{metricslint,auditlint,envlint,runbooklint}` |
-| OSS hygiene | `make check-oss` | Internal Linear tickets / planning paths / workspace URLs in public-scope files |
+| Import boundaries | `make check-imports` | Hexagonal layer violations (domain, ports, services, api allowlists) |
 | Unit | `make test-unit` | Domain logic, crypto, config, brokerproto registry |
 | Integration | `make test-integration` | Services, adapters (SQLite in-process) and HTTP handlers — about 80% of the test functions |
 | Coverage floor | `make coverage-check` | The merged unit + integration profile below `COVERAGE_FLOOR` (61%, the merged total measured when the gate was added) |
-| Vulnerabilities | `make vulncheck` (`govulncheck`) | Third-party CVEs in all three Go modules — the root, `e2e/`, `compliance/` (stdlib-only findings warn) |
+| Vulnerabilities | `make vulncheck` (`govulncheck`) | Third-party CVEs in the root and `e2e/` Go modules (stdlib-only findings warn) |
 
 If `ci-local` is red, do **not** push. If it goes green but you've
 touched the postgres adapter, schema or migrations, additionally run
-`make test-integration-postgres`; for the Vault adapter
-(`internal/adapters/hcvault`), `make test-integration-vault`; for an
+`make test-integration-postgres`; for an
 upstream-provider adapter or a user-facing flow, `make test-e2e` as well
 (see the table below).
 
@@ -67,16 +64,6 @@ Boots a PostgreSQL container via
 `internal/adapters/postgres/...`, then tears the container down.
 Required before merging any postgres-adapter change.
 
-### `make test-integration-vault`
-
-Starts a throwaway Vault dev server (`hashicorp/vault:1.21`, the image in
-`deploy/docker-compose.vault.yml`) on `AUTHSERVER_TEST_VAULT_PORT`
-(default `18200`), enables Transit, runs `go test -tags=integration_vault`
-against `internal/adapters/hcvault`, then removes the container. Every
-other Vault test uses an in-process fake, which cannot catch a wrong
-assumption about what Vault does. Required before merging any
-Vault-adapter change.
-
 ### `make test-race`
 
 `go test -race -short ./...`. Catches data races under concurrency. Run
@@ -84,14 +71,6 @@ before shipping anything that touches shared state — caches, registries,
 session storage. `-short` skips the two wall-clock timing assertions
 (bcrypt cost uniformity), which are noise under race instrumentation;
 both still run unskipped under `test-unit` and `test-integration`.
-
-### `make test-compliance`
-
-Runs the OAuth/MCP compliance suite under [`compliance/`](../../compliance/)
-(its own Go module): the registration tests first, then the `e2e`-tagged
-journeys with a 15-minute timeout. `make compliance-report` regenerates
-`compliance/report/latest.{json,md}` from it; `make compliance-gate` is the
-CI form that fails on any regression against that report.
 
 ### `make test-e2e`
 
@@ -111,8 +90,9 @@ Walks `examples/<lang>/<NN-name>/` and runs each example's
 contract test that documentation examples actually work against the
 current binary.
 
-Today this passes for the TypeScript and Python examples; the Go
-examples are still wiring up `make verify`.
+The tier-02 agents (they need the tier-01 server) and Go tier 03 (blocked
+on the mcp adapter rejecting the DPoP scheme) carry a `.docssmoke-skip` and
+are reported as SKIP; every other numbered example runs.
 
 ### `make docs-check`
 
@@ -148,11 +128,11 @@ the per-adapter test file.
 If `make ci-local` fails before it runs any test, you're probably
 missing one of:
 
-- Go 1.27.4+ (matches `go.mod`; `go version` should report ≥ 1.27.4)
+- Go 1.27.5+ (matches `go.mod`; `go version` should report ≥ 1.27.5)
 - `golangci-lint v2.11+` (`brew install golangci-lint` or
   `curl -sSfL ...`)
 - `govulncheck` (`make vulncheck` installs it if missing)
-- Docker (for `test-integration-postgres`, `test-integration-vault`, `docs-smoke` examples that
+- Docker (for `test-integration-postgres`, `docs-smoke` examples that
   boot a sidecar, and `docker-build`)
 - Node.js 22+ (only if you're touching `web/admin/` — the rest of the
   build is Go-only)

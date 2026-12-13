@@ -116,7 +116,7 @@ describe what's happening so you can reproduce the flow by hand.
    [`authserver admin resource create`](../../../docs/reference/cli.md#cli-admin-resource-create)):
 
    ```bash
-   docker compose exec authserver /authserver admin resource create \
+   docker compose exec authserver /authserver admin resource create --config /config.yaml \
      --slug demo-mcp-dpop \
      --uri http://localhost:8080/mcp \
      --backend-kind mint \

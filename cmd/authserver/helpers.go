@@ -107,6 +107,7 @@ func openAdminCLI() (*cliEnv, func(), error) {
 		obs.WithComponent("admin"), auditSvc,
 		services.WithMachineTokenStore(ds.MachineToken()),
 		services.WithRevocationStore(ds.Revocation()),
+		services.WithUserIssuanceStore(ds.Issuance()),
 		services.WithTransactionManager(ds.Transaction()),
 		services.WithEnabledGrants(grantsProvider),
 		// Same bound as the served admin API — the CLI reads the same feed and

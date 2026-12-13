@@ -60,7 +60,7 @@ that prints the vended-token shape.
 ```bash
 cp .env.example .env
 make run
-make verify   # no-op today — see callout above
+make verify   # registers provider, resources and client, then asserts the consent_required branch
 ```
 
 `make run` brings up authserver via `docker-compose.yml`. `make verify`

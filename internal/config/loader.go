@@ -352,6 +352,7 @@ func DefaultConfig() *Config {
 			Address:              ":9001",
 			AuditDefaultLookback: 24 * time.Hour,
 			AuditMaxLookback:     30 * 24 * time.Hour,
+			IdleTimeout:          120 * time.Second,
 		},
 		Observability: ObservabilityConfig{
 			Logging: LoggingConfig{
@@ -557,6 +558,10 @@ func loadAdminFromEnv(cfg *AdminConfig) error {
 		return err
 	}
 	cfg.AuditMaxLookback = d
+	if d, err = getEnvDurationE("AUTHPLANE_ADMIN_IDLE_TIMEOUT", cfg.IdleTimeout); err != nil {
+		return err
+	}
+	cfg.IdleTimeout = d
 	return nil
 }
 
@@ -584,6 +589,16 @@ func loadOIDCFromEnv(cfg *OIDCConfig) {
 	cfg.ShowLocalLogin = getEnvBool("AUTHPLANE_OIDC_SHOW_LOCAL_LOGIN", cfg.ShowLocalLogin)
 	cfg.IncludeGroupsScope = getEnvBool("AUTHPLANE_OIDC_INCLUDE_GROUPS_SCOPE", cfg.IncludeGroupsScope)
 	cfg.ConnectorID = getEnv("AUTHPLANE_OIDC_CONNECTOR_ID", cfg.ConnectorID)
+	cfg.Protocol = getEnv("AUTHPLANE_OIDC_PROTOCOL", cfg.Protocol)
+	cfg.AuthorizationEndpoint = getEnv("AUTHPLANE_OIDC_AUTHORIZATION_ENDPOINT", cfg.AuthorizationEndpoint)
+	cfg.TokenEndpoint = getEnv("AUTHPLANE_OIDC_TOKEN_ENDPOINT", cfg.TokenEndpoint)
+	cfg.UserinfoEndpoint = getEnv("AUTHPLANE_OIDC_USERINFO_ENDPOINT", cfg.UserinfoEndpoint)
+	cfg.TokenEndpointAuthMethod = getEnv("AUTHPLANE_OIDC_TOKEN_ENDPOINT_AUTH_METHOD", cfg.TokenEndpointAuthMethod)
+	cfg.UserinfoAppsecretProof = getEnvBool("AUTHPLANE_OIDC_USERINFO_APPSECRET_PROOF", cfg.UserinfoAppsecretProof)
+	cfg.Claims.Subject = getEnv("AUTHPLANE_OIDC_CLAIMS_SUBJECT", cfg.Claims.Subject)
+	cfg.Claims.Email = getEnv("AUTHPLANE_OIDC_CLAIMS_EMAIL", cfg.Claims.Email)
+	cfg.Claims.Name = getEnv("AUTHPLANE_OIDC_CLAIMS_NAME", cfg.Claims.Name)
+	cfg.AllowPrivateAddresses = getEnvBool("AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES", cfg.AllowPrivateAddresses)
 }
 
 func loadObservabilityFromEnv(cfg *ObservabilityConfig) {
@@ -680,6 +695,7 @@ func loadConnectFromEnv(cfg *ConnectConfig) {
 	cfg.StateSecret = getEnv("AUTHPLANE_CONNECT_STATE_SECRET", cfg.StateSecret)
 	cfg.RedirectBaseURL = getEnv("AUTHPLANE_CONNECT_REDIRECT_BASE_URL", cfg.RedirectBaseURL)
 	cfg.AllowedReturnURLs = getEnvStringSlice("AUTHPLANE_CONNECT_ALLOWED_RETURN_URLS", cfg.AllowedReturnURLs)
+	cfg.AllowPrivateAddresses = getEnvBool("AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES", cfg.AllowPrivateAddresses)
 }
 
 // loadBrokerProviderFromEnv adds a single broker provider from env vars.

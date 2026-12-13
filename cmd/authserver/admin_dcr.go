@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"github.com/authplane/authserver/internal/ports/output"
 )
 
 // dcrCmd is the parent for DCR settings subcommands.
@@ -27,14 +29,19 @@ var dcrGetCmd = &cobra.Command{
 		}
 		defer cleanup()
 
-		mode, err := env.ds.RuntimeSettings().Get(context.Background(), "dcr_mode")
+		mode, err := env.ds.RuntimeSettings().Get(context.Background(), output.DCRModeSettingKey)
 		if err != nil {
 			return fmt.Errorf("read dcr mode: %w", err)
 		}
-		if mode == "" {
-			mode = env.cfg.DCR.Mode // fall back to config file default
+		switch mode {
+		case "":
+			fmt.Printf("DCR mode: %s (dcr.mode; none persisted)\n", env.cfg.DCR.Mode)
+		case "open", "approved_redirects", "admin_only":
+			fmt.Printf("DCR mode: %s (persisted; servers with the admin API enabled apply it, the others dcr.mode)\n", mode)
+		default:
+			fmt.Printf("DCR mode: %s (dcr.mode; the persisted value %q is not a valid mode and is ignored)\n",
+				env.cfg.DCR.Mode, mode)
 		}
-		fmt.Printf("DCR mode: %s\n", mode)
 		return nil
 	},
 }
@@ -61,11 +68,11 @@ var dcrSetCmd = &cobra.Command{
 		}
 		defer cleanup()
 
-		if err := env.ds.RuntimeSettings().Set(context.Background(), "dcr_mode", mode); err != nil {
+		if err := env.ds.RuntimeSettings().Set(context.Background(), output.DCRModeSettingKey, mode); err != nil {
 			return fmt.Errorf("persist dcr mode: %w", err)
 		}
 		fmt.Printf("DCR mode set to: %s\n", mode)
-		fmt.Println("Note: restart the server for the change to take effect, or use the admin API for live updates.")
+		fmt.Printf("Running servers with the admin API enabled apply it within %s; the change is not audited.\n", dcrModeTTL)
 		return nil
 	},
 }

@@ -13,6 +13,7 @@ Every security-relevant action emits a row in `audit_events`. This recipe shows 
 
 - `AUTHPLANE_ADMIN_API_KEY` exported in your shell.
 - `jq` installed for JSON post-processing.
+- `GET /admin/audit` returns the last 24 h when `since` is omitted (`admin.audit_default_lookback`, env `AUTHPLANE_ADMIN_AUDIT_DEFAULT_LOOKBACK`) and answers `400` when `since` is further back than 720 h (`admin.audit_max_lookback`, env `AUTHPLANE_ADMIN_AUDIT_MAX_LOOKBACK`). Pass `since` explicitly on every query, and raise the maximum before exporting an older window.
 - Direct DB access (`psql` / `sqlite3`) only for queries the HTTP filter cannot express. See the schema column reference below.
 
 ## The audit_events schema
@@ -50,6 +51,8 @@ Full list lives in the `Action` constants in `internal/domain/audit/entity.go` (
 | `client.registered` | DCR landing | New OAuth client created via DCR. |
 | `client.created_admin` | Admin path | New client created via the admin API / CLI. |
 | `client.suspended` / `client.revoked` | Admin path | State change on a client. |
+| `client.reactivated` / `user.enabled` | Admin path | Client reactivated, user re-enabled. |
+| `xaa.idp_*`, `xaa.policy_*`, `xaa.mapping_*` | Admin path | Trusted IdP, XAA policy or subject mapping registered, changed or deleted (0.2.5). |
 | `consent.granted` / `consent.denied` | Consent UI | User decision on the consent screen. |
 | `consent_grant.revoked_admin` | Admin path | Operator revoked a grant. |
 | `broker_grant.created` / `broker_grant.revoked` | User self-service | `/connect/{provider}` flow. |
@@ -57,7 +60,7 @@ Full list lives in the `Action` constants in `internal/domain/audit/entity.go` (
 | `upstream.token.issued` | `Issue` in `internal/services/broker_issuer.go` | AS vended an upstream-format access token to an MCP. |
 | `key.rotated` | `POST /admin/keys/rotate` | Signing key rotated through the admin API; `kid=` names the new key. CLI and Vault-side rotations write no row. |
 | `issuance.revoked_admin` | Admin path | Per-token revocation. |
-| `user.force_logout` | Admin path | Every family for a user burnt. |
+| `user.force_logout` | Admin path | Every family for a user burnt. With `incomplete=true`: the revocation failed part-way, after revoking the families counted; retry it. With `delete=failed`: a forced delete revoked the user's tokens, then failed to delete the user. |
 | `dcr.mode_updated` | Admin path | DCR runtime setting changed. |
 | `fronting_link.created` / `…patched` / `…deleted` | Admin path | Cross-Mint fronting mutations. |
 | `resource.policy.exchange.allowed_client.added` / `…removed` | Admin path | Per-field policy mutation (operator intent captured). |
@@ -68,9 +71,11 @@ Full list lives in the `Action` constants in `internal/domain/audit/entity.go` (
 
 HTTP route: [`GET /admin/audit`](../../reference/http-api.md#http-admin-audit-list).
 
+The `date -d` calls use GNU date. On macOS, use `date -u -v-1H` (or `-v-1d`) instead.
+
 ```bash
 # All exchanges denied in the last hour
-curl -fsS "http://localhost:9001/admin/audit?action=token.exchange_denied&since=$(date -u -v-1H '+%Y-%m-%dT%H:%M:%SZ')&limit=200" \
+curl -fsS "http://localhost:9001/admin/audit?action=token.exchange_denied&since=$(date -u -d '1 hour ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=200" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" \
   | jq '.[] | {at: .created_at, client: .client_id, detail}'
 ```
@@ -79,7 +84,7 @@ curl -fsS "http://localhost:9001/admin/audit?action=token.exchange_denied&since=
 
 ```bash
 # Everything a single user touched in the last 24h
-curl -fsS "http://localhost:9001/admin/audit?actor_id=$USER_ID&since=$(date -u -v-1d '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
+curl -fsS "http://localhost:9001/admin/audit?actor_id=$USER_ID&since=$(date -u -d '1 day ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" \
   | jq '.[] | {at: .created_at, action, client_id, detail}'
 ```
@@ -88,7 +93,7 @@ curl -fsS "http://localhost:9001/admin/audit?actor_id=$USER_ID&since=$(date -u -
 
 ```bash
 # Every action where this client was the OAuth client
-curl -fsS "http://localhost:9001/admin/audit?client_id=$CLIENT_ID&limit=500" \
+curl -fsS "http://localhost:9001/admin/audit?client_id=$CLIENT_ID&since=$(date -u -d '29 days ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" \
   | jq 'group_by(.action) | map({action: .[0].action, count: length})'
 ```
@@ -116,8 +121,8 @@ The detail string is plain text — grep / `jq -r` / `awk -F= …` all work.
 Pull everything for an incident window and dump to a file:
 
 ```bash
-SINCE='2026-05-13T00:00:00Z'
-UNTIL='2026-05-14T00:00:00Z'
+SINCE=$(date -u -d '7 days ago' '+%Y-%m-%dT%H:%M:%SZ')
+UNTIL=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 OFFSET=0
 > incident.ndjson
 while : ; do
@@ -163,14 +168,14 @@ WHERE action = 'family.revoked'
 ### "Find every token I minted for user X in the last 24h"
 
 ```bash
-curl -fsS "http://localhost:9001/admin/audit?action=token.issued&actor_id=$USER_ID&since=$(date -u -v-1d '+%Y-%m-%dT%H:%M:%SZ')" \
+curl -fsS "http://localhost:9001/admin/audit?action=token.issued&actor_id=$USER_ID&since=$(date -u -d '1 day ago' '+%Y-%m-%dT%H:%M:%SZ')" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | {created_at, client_id, family: (.detail|capture("family=(?<f>[^ ]+)").f)}'
 ```
 
 ### "All upstream-broker dispatches in the last 24h"
 
 ```bash
-curl -fsS "http://localhost:9001/admin/audit?action=upstream.token.issued&since=$(date -u -v-1d '+%Y-%m-%dT%H:%M:%SZ')" \
+curl -fsS "http://localhost:9001/admin/audit?action=upstream.token.issued&since=$(date -u -d '1 day ago' '+%Y-%m-%dT%H:%M:%SZ')" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | {created_at, actor_id, client_id, detail}'
 ```
 
@@ -178,7 +183,7 @@ curl -fsS "http://localhost:9001/admin/audit?action=upstream.token.issued&since=
 
 ```bash
 for action in family.revoked family.revocation_failed family.denylist_failed; do
-  curl -fsS "http://localhost:9001/admin/audit?action=$action&limit=500" \
+  curl -fsS "http://localhost:9001/admin/audit?action=$action&since=$(date -u -d '29 days ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
     -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq --arg f "$FAMILY_ID" --arg a "$action" '.[] | select(.detail | contains($f)) | {action: $a, created_at, detail}'
 done
 ```
@@ -194,7 +199,7 @@ Broker grants soft-delete and reuse the same row on reconnect. The audit trail i
 3. `broker_grant.revoked` — any subsequent self-service revoke.
 
 ```bash
-curl -fsS "http://localhost:9001/admin/audit?actor_id=$USER_ID&limit=500" \
+curl -fsS "http://localhost:9001/admin/audit?actor_id=$USER_ID&since=$(date -u -d '29 days ago' '+%Y-%m-%dT%H:%M:%SZ')&limit=500" \
   -H "Authorization: Bearer $AUTHPLANE_ADMIN_API_KEY" | jq '.[] | select(.action | startswith("broker_grant."))'
 ```
 
@@ -204,7 +209,7 @@ For multi-hop delegation, follow `subject_client` → `actor_client` across cons
 
 ## Verify
 
-- The HTTP endpoint returns `200 OK` with a JSON envelope `{ "events": [...] }`.
+- The HTTP endpoint returns `200 OK` with a JSON array of events (`[ {...}, ... ]`).
 - `wc -l` on the NDJSON export ≥ the number of mutations you ran since the window opened.
 - Pair each suspicious audit row with its OTel trace using the `trace_id` column.
 

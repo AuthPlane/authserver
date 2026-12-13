@@ -127,6 +127,10 @@ func (m *mockIssuanceStore) RevokeFamily(_ context.Context, _, _, _ string) (int
 	return 0, errMockNotConfigured
 }
 
+func (m *mockIssuanceStore) RevokeBySubject(_ context.Context, _ string) (int, error) {
+	return 0, errMockNotConfigured
+}
+
 func (m *mockIssuanceStore) ListForUser(_ context.Context, _ string, _ time.Time) ([]*resource.Issuance, error) {
 	return nil, errMockNotConfigured
 }
@@ -898,4 +902,47 @@ func TestBrokerIssuer_Issue_AdapterScopeDowngrade_MapsToScopeInsufficient(t *tes
 	if cre.ProviderSlug == "" {
 		t.Errorf("ProviderSlug must be set for consent_url construction")
 	}
+}
+
+// A catalog entry with an empty Upstream is requested upstream under its own
+// name at connect time and at vend (the protocol adapters pass it through),
+// so the vend-time consent check must cover it under that name too.
+// Skipping it let a vend for a scope the user never granted upstream past
+// the AS's check.
+func TestBrokerIssuer_Issue_EmptyUpstreamScope_CheckedAgainstGrant(t *testing.T) {
+	res := newGitHubBrokerResource()
+	res.Scopes = append(res.Scopes, resource.Scope{Name: "gist"})
+	prov := newGitHubBrokerProvider()
+
+	grantWith := func(scopes []string) *mockBrokerGrantStore {
+		g := activeGrant("user-42", "bp-gh", scopes)
+		return &mockBrokerGrantStore{getFn: func(context.Context, string, string) (*resource.BrokerGrant, error) { return g, nil }}
+	}
+
+	t.Run("not granted", func(t *testing.T) {
+		reg, stub := newRegistryWith(t, "oauth", nil)
+		bi := newBrokerIssuer(t, grantWith([]string{"read:user"}), &mockIssuanceStore{}, &mockDataEncryptor{}, reg, nil)
+		_, err := bi.Issue(context.Background(), baseRequest(prov, res, []string{"gist"}, nil))
+		var cre *domain.ConsentRequiredError
+		if !errors.As(err, &cre) || cre.Cause != domain.CauseScopeInsufficient {
+			t.Fatalf("Issue error = %v, want consent_required (scope_insufficient)", err)
+		}
+		if len(cre.MissingScopes) != 1 || cre.MissingScopes[0] != "gist" {
+			t.Errorf("MissingScopes = %v, want [gist]", cre.MissingScopes)
+		}
+		if stub.vendCalls != 0 {
+			t.Errorf("adapter.Vend called %d times for a scope the grant lacks; want 0", stub.vendCalls)
+		}
+	})
+
+	t.Run("granted", func(t *testing.T) {
+		reg, stub := newRegistryWith(t, "oauth", nil)
+		bi := newBrokerIssuer(t, grantWith([]string{"gist"}), &mockIssuanceStore{}, &mockDataEncryptor{}, reg, nil)
+		if _, err := bi.Issue(context.Background(), baseRequest(prov, res, []string{"gist"}, nil)); err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+		if stub.vendCalls != 1 {
+			t.Errorf("adapter.Vend called %d times, want 1", stub.vendCalls)
+		}
+	})
 }

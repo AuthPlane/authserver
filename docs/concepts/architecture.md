@@ -69,7 +69,7 @@ MCP Client (Claude Code)          User Browser
 
 ```mermaid
 flowchart TB
-    A["Primary adapters (inbound)<br/>api/http · api/admin · web/admin"]
+    A["Primary adapters (inbound)<br/>api/public · api/admin · web/admin"]
     B["Input ports<br/>internal/ports/input/"]
     C["Services (business logic)<br/>internal/services/"]
     D["Output ports<br/>internal/ports/output/"]
@@ -88,7 +88,7 @@ nothing skips levels and nothing imports upwards.
 For reference, the same in tabular form:
 
 ```
-api/http/      api/admin/       web/admin/         Primary adapters (inbound)
+api/public/    api/admin/       web/admin/         Primary adapters (inbound)
   OAuth handlers  Admin REST+UI   React SPA          Import: ports/input/, domain/
 internal/ports/input/                              Input ports (interfaces)
   What the world asks us to do                       Import: domain/
@@ -98,7 +98,7 @@ internal/ports/output/                             Output ports (interfaces)
   What we need from the world                       Import: domain/
 internal/adapters/sqlite/    keyfile/   oidc/      Secondary adapters (outbound)
 internal/adapters/postgres/  cimd/                   Import: ports/output/, domain/
-internal/adapters/aesmaster/ connector/ hcvault/
+internal/adapters/aesmaster/ encryption/ hcvault/
 internal/domain/                                   Domain entities and errors
   Pure business types — no dependencies              Import: stdlib only
 ```
@@ -122,7 +122,7 @@ A typical authorization code flow through the system:
 
 ```
 1. GET /oauth/authorize
-   → oauthHandler (api/http)
+   → oauthHandler (api/public)
    → AuthorizePort.StartAuthorization (input port)
    → AuthorizeService (service)
    → ClientStore.GetByID (output port → SQLite adapter)
@@ -130,7 +130,7 @@ A typical authorization code flow through the system:
    → Redirect to /login
 
 2. POST /login
-   → loginHandler (api/http)
+   → loginHandler (api/public)
    → UserAuthPort.Authenticate (input port)
    → UserAuthService (service)
    → UserStore.GetByEmail (output port → SQLite adapter)
@@ -138,14 +138,14 @@ A typical authorization code flow through the system:
    → Session established, redirect to /consent
 
 3. POST /consent (approve)
-   → consentHandler (api/http)
+   → consentHandler (api/public)
    → ConsentPort.GrantConsent (input port)
    → ConsentService (service)
    → ConsentStore.Create (output port → SQLite adapter)
    → Redirect back to /oauth/authorize → redirect to client with code
 
 4. POST /oauth/token (code exchange)
-   → oauthHandler (api/http)
+   → oauthHandler (api/public)
    → TokenPort.ExchangeCode (input port)
    → TokenService (service)
    → SessionStore.ConsumeAuthCode (atomic, output port → SQLite adapter)
@@ -197,7 +197,7 @@ Every resource the AS speaks to is one row in the `resources` table, discriminat
 - **`mint`** — the AS issues an AS-signed JWT for a downstream MCP server (the historical "resource server" path).
 - **`broker`** — the AS vends an upstream-provider access token via RFC 8693 token exchange, gated by the three-bound consent model.
 
-`BrokerProvider` rows define the upstream OAuth providers; one Broker resource references one provider via `broker_provider_id`. The `BrokerProtocol` port (`internal/ports/output/broker_protocol.go`) is satisfied by sibling-package adapters at `internal/brokerproto/{oauth,api_key,service_account}` (registered via the `brokerproto.Registry` per ADR-001).
+`BrokerProvider` rows define the upstream OAuth providers; one Broker resource references one provider via `broker_provider_id`. The `BrokerProtocol` port (`internal/ports/output/broker_protocol.go`) is satisfied by adapters at `internal/adapters/brokerproto/{oauth,apikey,serviceaccount}` (registered via the `brokerproto.Registry` in `internal/brokerproto/`, per ADR-001).
 
 ### Connect flow (user-facing)
 
@@ -274,8 +274,8 @@ See [Observability with Prometheus and OTel](../guides/deploy/observability-prom
 ## Docker image
 
 The production Docker image uses a multi-stage build:
-1. `golang:1.27.4-alpine` — builds the binary
-2. `gcr.io/distroless/static-debian12:nonroot` — runtime (no shell, no package manager)
+1. `golang:1.27.5-alpine` — builds the binary
+2. `gcr.io/distroless/static-debian13:nonroot` — runtime (no shell, no package manager)
 
 The image runs as UID 65534 (nonroot), exposes ports 9000 and 9001, and is under 50MB.
 

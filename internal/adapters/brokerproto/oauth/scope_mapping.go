@@ -29,19 +29,13 @@ func mapScopes(r *resource.Resource, requested []string) []string {
 	}
 	index := make(map[string]string, len(r.Scopes))
 	for _, s := range r.Scopes {
-		index[s.Name] = s.Upstream
+		index[s.Name] = s.UpstreamName()
 	}
 	out := make([]string, 0, len(requested))
 	for _, fine := range requested {
-		upstream, ok := index[fine]
-		if !ok {
-			continue
+		if upstream, ok := index[fine]; ok {
+			out = append(out, upstream)
 		}
-		if upstream == "" {
-			out = append(out, fine)
-			continue
-		}
-		out = append(out, upstream)
 	}
 	return out
 }

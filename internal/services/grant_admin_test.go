@@ -264,6 +264,22 @@ func (s *fakeIssuanceStore) RevokeFamily(_ context.Context, userID, clientID, re
 	return count, nil
 }
 
+// RevokeBySubject revokes the user's live Mint rows (no lineage walk: the
+// fake's rows carry no parent links).
+func (s *fakeIssuanceStore) RevokeBySubject(_ context.Context, userID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	now := time.Now().UTC()
+	for _, i := range s.rows {
+		if i.SubjectUserID == userID && i.BackendKind == resource.BackendMint && i.RevokedAt == nil {
+			i.RevokedAt = &now
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (s *fakeIssuanceStore) ListForUser(_ context.Context, userID string, since time.Time) ([]*resource.Issuance, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

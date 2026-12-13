@@ -8,7 +8,7 @@ vend tokens for, is one row in the AS's `resources` table. The
 `backend_kind` column tells the AS what to do when a client requests a
 token for that resource.
 
-## The three backend kinds
+## The two backend kinds
 
 ```mermaid
 flowchart LR
@@ -20,30 +20,25 @@ flowchart LR
         direction TB
         B1["AS calls upstream<br/>(GitHub, Google, ...)"] --> B2["Returns upstream<br/>access token"]
     end
-    subgraph Fronted["Fronted backend"]
-        direction TB
-        F1["AS handles login + consent"] --> F2["Downstream RS<br/>mints its own token"]
-    end
 ```
 
 | Backend | What the AS returns | When to use |
 |---------|---------------------|-------------|
 | [Mint](glossary.md#glossary-mint-backend) | AS-signed JWT (`at+jwt`) | Default for new MCP servers — they trust the AS's JWKS and verify offline. |
 | [Broker](glossary.md#glossary-broker-backend) | The user's upstream-provider access token (e.g., a GitHub `gho_…`) | You want the MCP server to call GitHub/Slack/Google as the user, using the user's consent. |
-| [Fronted](glossary.md#glossary-fronted-backend) | The AS hands off to a downstream RS that mints its own token | You have an existing resource server with its own authorization model and can't re-architect it. |
 
-The three are not mutually exclusive within a single deployment — an MCP
+The two are not mutually exclusive within a single deployment — an MCP
 server might be a Mint resource for its own tools and also call out to a
-Broker resource (GitHub) on behalf of the user.
+Broker resource (GitHub) on behalf of the user. A [fronting link](glossary.md#glossary-fronting-link) connects a Mint resource to a Broker or Mint resource; it is not a backend kind (see [Broker vs Mint](broker-vs-mint.md#fronting--a-relationship-between-a-mint-and-a-broker)).
 
 ## The data model
 
 Three tables matter:
 
 - **`resources`** — one row per downstream system. Columns: `slug`,
-  `backend_kind`, `aud` (audience URI), `scopes` (the catalog), `policy`
-  (exchange allowlist), `broker_provider_id` (for Broker), `fronting_link`
-  (for Fronted).
+  `backend_kind`, `uri` (audience URI), `scopes` (the catalog), `policy`
+  (exchange allowlist), `broker_provider_id` (for Broker). Fronting links
+  are stored in `fronting_links`.
 - **`broker_providers`** — registration of an upstream OAuth provider. One
   Broker resource references one provider via `broker_provider_id`.
   Configurable per-protocol via the
@@ -79,8 +74,8 @@ the string you put in `Resource.scopes` is the same string you'll write in
 `@require_scopes(...)` on the tool handler and the same string the client
 asks for on `/oauth/token`. (See the lifecycle table below.)
 
-For Broker resources, scopes have an extra dimension — an `upstream` array
-that maps the AS-side scope name to one or more upstream provider scopes:
+For Broker resources, scopes have an extra dimension — an `upstream` field
+that maps the AS-side scope name to the upstream provider's scope name:
 
 ```yaml
 resources:
@@ -88,8 +83,8 @@ resources:
     backend_kind: broker
     broker_provider_slug: github
     scopes:
-      - { name: repo,      upstream: [repo] }
-      - { name: read:user, upstream: [read:user] }
+      - { name: repo,      upstream: repo }
+      - { name: read:user, upstream: read:user }
 ```
 
 This indirection lets you publish a stable AS-side scope catalog even when
@@ -111,7 +106,7 @@ flowchart LR
 
 | # | Where | Who declares it | What happens if it doesn't match |
 |---|-------|-----------------|----------------------------------|
-| 1 | **`Resource.scopes[].name`** in admin config or `POST /admin/resources` | The operator, once per resource | A scope not listed here is **not issuable** — the AS strips it from token requests. |
+| 1 | **`Resource.scopes[].name`** in admin config or `POST /admin/resources` | The operator, once per resource | A scope not listed here cannot be issued; asking for it fails with `invalid_scope`. |
 | 2 | **`scope=...` form param** on `POST /oauth/token` (or `scope` field on the client) | The OAuth client, per request | Asking for a scope the Resource doesn't declare → AS rejects with `invalid_scope`. |
 | 3 | **`scope` claim** in the issued JWT | The AS, automatically | This is what the resource server reads. It is the *intersection* of what the client asked for and what the Resource declares. |
 | 4 | **`require_scopes("mcp:echo")`** on the tool handler (Python), `RequireScope` middleware (Go), `requireScope` (TS) | The MCP server builder, per route/tool | A token missing the required scope → `403 insufficient_scope` with the missing scope name in the body. |

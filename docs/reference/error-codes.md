@@ -51,6 +51,7 @@ Is error = "invalid_scope"?
 
 Is error = "invalid_dpop_proof"?
   → Your DPoP proof JWT is wrong. See the DPoP troubleshooting section.
+  → On a refresh: public clients' refresh tokens are bound to the DPoP key they were issued with; sign with that key.
 
 Is error = "use_dpop_nonce"?
   → The server wants a nonce in your DPoP proof.
@@ -234,6 +235,7 @@ The DPoP proof JWT is invalid.
 | `htu` mismatch | The `htu` claim doesn't match the URL | Set `htu` to scheme + host + path (no query string) |
 | `iat` too old | The proof is older than `proof_lifetime` | Generate a fresh proof for each request. Don't cache proofs. |
 | JTI reused | You sent the same `jti` twice | Generate a new UUID for every proof |
+| Refresh with another key | The refresh token belongs to a public client and is bound to the DPoP key it was issued with; the request carried no proof or a proof for a different key. Counted as `reason="key_mismatch"` in `authplane_dpop_proofs_rejected_total`. The refresh token is not spent | Sign the refresh request's proof with the key the refresh token was issued with |
 | Proof larger than 8 KiB | The `DPoP` header is over 8192 bytes. It is rejected before it is parsed. On the token endpoint it is counted as `reason="too_large"` in `authplane_dpop_proofs_rejected_total` | A real proof is under 2.5 KB, even RS256 with a 4096-bit key plus `nonce` and `ath`. Check that you send one proof, not a chain, and no extra claims. |
 
 ### `use_dpop_nonce` — HTTP 400

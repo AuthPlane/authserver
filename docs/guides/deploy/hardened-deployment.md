@@ -93,9 +93,56 @@ WARN cimd.allow_private_addresses=true (AUTHPLANE_CIMD_ALLOW_PRIVATE_ADDRESSES):
 
 ---
 
+## OIDC: reaching an IdP on a private network (`oidc.allow_private_addresses`)
+
+**Default:** `false`. Every fetch to the upstream IdP (discovery, JWKS, token, userinfo) goes through the same SSRF-safe transport as CIMD, so an IdP on loopback, RFC 1918 space or a link-local address is refused. Config validation refuses an `oidc.issuer` on `localhost` or a literal private IP and names this setting; a hostname that resolves to a private address fails at the startup discovery fetch with `ssrf: blocked connection to private IP`, and that error names it too.
+
+**Override to `true`:** when the IdP runs on the same host, in a docker-compose network or inside the cluster (Keycloak, Dex, Authentik). Unlike `cimd.allow_private_addresses`, this is allowed with a production `server.issuer`: the addresses come from your own `oidc.issuer` and the IdP's discovery document, never from a caller. Link-local addresses stay refused even with the setting on, so a discovery document that points an endpoint at the cloud metadata service (`169.254.169.254`, `fd00:ec2::254`, Alibaba Cloud's `100.100.100.200`, Oracle Cloud's legacy `192.0.0.192`, a link-local address carried in a NAT64 `64:ff9b::/96` or 6to4 `2002::/16` address, and the local-use NAT64 `64:ff9b:1::/48` and Teredo `2001::/32` ranges) is still blocked; such a fetch fails with `ssrf: blocked connection to link-local IP`. Enable it only for an IdP you run and trust. It relaxes addresses, not the scheme: `oidc.issuer` must still use `https://` unless its host is `localhost`, so give an in-cluster IdP a TLS listener.
+
+```yaml
+oidc:
+  issuer: https://keycloak.auth.svc.cluster.local/realms/main
+  allow_private_addresses: true
+```
+
+```bash
+AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES=true
+```
+
+While it is on, `serve` logs a startup WARN:
+
+```
+WARN oidc.allow_private_addresses=true (AUTHPLANE_OIDC_ALLOW_PRIVATE_ADDRESSES): fetches to the upstream IdP may target loopback, RFC 1918 and other private addresses. Link-local addresses, including the cloud metadata endpoint at 169.254.169.254, stay blocked.
+```
+
+---
+
+## Broker providers on a private network (`connect.allow_private_addresses`)
+
+**Default:** `false`. The server's calls to Broker providers (the code exchange on the connect callback, the refresh on vend, and revoke, for the `oauth` and `service_account` protocols) go through the same SSRF-safe transport, so a provider whose token or revoke URL is, or resolves to, loopback, RFC 1918, CGNAT, ULA or a link-local address is refused. An IP in the URL fails with `oauth: URL points to a non-routable address`; a name that resolves to a private address fails with `ssrf: blocked connection to private IP`. The connect callback then fails and no connection is stored.
+
+**Override to `true`:** when a provider runs on your own network (GitLab, Jira Data Center, an internal OAuth server). Like `oidc.allow_private_addresses`, it is allowed with a production `server.issuer`: provider URLs come from admin configuration, never from a caller. Link-local and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, Alibaba Cloud's `100.100.100.200`, Oracle Cloud's legacy `192.0.0.192`, a link-local address inside a NAT64 or 6to4 address, and the local-use NAT64 `64:ff9b:1::/48` and Teredo `2001::/32` ranges, whose IPv4 target cannot be checked) stay refused, at the URL check and at the dial. A refusal names the setting when the setting would lift it, and the failure log carries `ssrf_blocked=private` or `ssrf_blocked=link_local`. Anyone who can create or edit a Broker provider can then point the server at an internal service, so keep admin access tight while it is on.
+
+```yaml
+connect:
+  allow_private_addresses: true
+```
+
+```bash
+AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES=true
+```
+
+While it is on, `serve` logs a startup WARN:
+
+```
+WARN connect.allow_private_addresses=true (AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES): Broker provider token and revoke calls may target loopback, RFC 1918 and other private addresses. Link-local addresses, including the cloud metadata endpoint at 169.254.169.254, stay blocked.
+```
+
+---
+
 ## Admin port: network isolation
 
-The admin port (`/admin/*`, default `:9001`) wraps every JSON API route in API-key middleware with constant-time comparison. The following surfaces on the same port are intentionally NOT API-key-protected:
+Without `admin.api_key` on a localhost issuer, `admin.address: ":9001"` listens on `127.0.0.1` only; an address with a host is used as written. `admin.idle_timeout` (default `120s`) sets how long the admin listener keeps an idle keep-alive connection; raise it above the idle reuse window of any proxy in front. The admin port (`/admin/*`, default `:9001`) wraps every JSON API route in API-key middleware with constant-time comparison. The following surfaces on the same port are intentionally NOT API-key-protected:
 
 - `/metrics` — Prometheus scrape; standard convention is unauthenticated
 - `/admin/ui/*` — static SPA bundle; auth happens in-app via `/admin/auth/verify`
@@ -141,13 +188,13 @@ parent domain; serving AuthPlane on its own host avoids it. See [Error codes](..
 ## Container image: digest-pinned bases
 
 `build/Dockerfile` pins both stages by digest, not only by tag —
-`golang:1.27.4-alpine@sha256:…` for the builder and
-`gcr.io/distroless/static-debian12:nonroot@sha256:…` for the runtime — so a
+`golang:1.27.5-alpine@sha256:…` for the builder and
+`gcr.io/distroless/static-debian13:nonroot@sha256:…` for the runtime — so a
 tag that is re-pushed upstream cannot change what the image is built from.
 Dependabot bumps the digests. To confirm what a shipped image was built
 from, read the `FROM` lines in the tagged source tree and compare the runtime
 digest against `docker buildx imagetools inspect
-gcr.io/distroless/static-debian12:nonroot`. Pin the *shipped* image the same
+gcr.io/distroless/static-debian13:nonroot`. Pin the *shipped* image the same
 way in your own manifests; see [Verifying releases](verifying-releases.md).
 
 ---

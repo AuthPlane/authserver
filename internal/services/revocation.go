@@ -90,11 +90,16 @@ func (s *RevocationService) RevokeToken(ctx context.Context, req input.RevokeReq
 	span.SetAttributes(attribute.String("client_id", req.ClientID))
 
 	// 1. Authenticate client.
+	// An unknown client is invalid_client; a client store that could not
+	// answer is a store fault, not a verdict on the caller.
 	c, err := s.clients.GetByID(ctx, req.ClientID)
-	if err != nil {
+	if errors.Is(err, domain.ErrInvalidClient) || errors.Is(err, domain.ErrClientNotFound) {
 		span.RecordError(domain.ErrInvalidClient)
 		span.SetStatus(codes.Error, "client not found")
 		return domain.ErrInvalidClient
+	}
+	if err != nil {
+		return s.storeFault(span, "look up client", err)
 	}
 
 	// A suspended or revoked client keeps no standing to revoke. How that

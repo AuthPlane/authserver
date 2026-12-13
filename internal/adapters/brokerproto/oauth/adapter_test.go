@@ -686,3 +686,32 @@ func jsonTokenResponder(payload map[string]any) http.HandlerFunc {
 		_ = json.NewEncoder(w).Encode(payload)
 	}
 }
+
+// RFC 6749 §5.1: an upstream may leave scope out of the token response when
+// it granted exactly what was requested. The grant then records the
+// requested scopes in upstream form, so the vend-time check finds them.
+func TestOAuthAdapter_HandleCallback_OmittedScopeMeansRequested(t *testing.T) {
+	fu := newFakeUpstream(t, jsonTokenResponder(map[string]any{
+		"access_token":  "atk",
+		"refresh_token": "rtk",
+		"expires_in":    3600,
+	}))
+	a := newAdapter(t, fu.server)
+	prov := mustProvider(t, fu.configBytes(t, nil, "standard"))
+	r := mustResource(
+		resource.Scope{Name: "repos.read", Upstream: "repo"},
+		resource.Scope{Name: "gist"},
+	)
+	pending := &resource.ConnectPendingState{
+		ID: "state-omitted", UserID: "user-1", ProviderID: prov.ID, ResourceID: r.ID,
+		CodeVerifier: "verifier", Scopes: []string{"repos.read", "gist"},
+	}
+
+	_, granted, err := a.HandleCallback(context.Background(), prov, r, "code", "", pending)
+	if err != nil {
+		t.Fatalf("HandleCallback: %v", err)
+	}
+	if len(granted) != 2 || granted[0] != "repo" || granted[1] != "gist" {
+		t.Errorf("scopesGranted = %v, want [repo gist] (the requested scopes, upstream form)", granted)
+	}
+}

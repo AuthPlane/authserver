@@ -58,6 +58,8 @@ The `authserver` binary exposes the operator surface for the Authplane MCP Autho
 | [`authserver admin user list`](#cli-admin-user-list) | List all users |
 | [`authserver admin user update`](#cli-admin-user-update) | Update an existing user |
 | [`authserver migrate`](#cli-migrate) | Run database migrations |
+| [`authserver oidc`](#cli-oidc) | Upstream identity provider maintenance |
+| [`authserver oidc rebind`](#cli-oidc-rebind) | Tie the database to the configured upstream identity provider |
 | [`authserver purge`](#cli-purge) | Run a single pass of expired-data cleanup and exit |
 | [`authserver serve`](#cli-serve) | Start the server |
 | [`authserver version`](#cli-version) | Print version |
@@ -202,7 +204,7 @@ The `authserver` binary exposes the operator surface for the Authplane MCP Autho
 
 **Short** — Manage Dynamic Client Registration settings
 
-**Source** — `cmd/authserver/admin_dcr.go:11`
+**Source** — `cmd/authserver/admin_dcr.go:13`
 
 ## `authserver admin dcr get`
 
@@ -212,7 +214,7 @@ The `authserver` binary exposes the operator surface for the Authplane MCP Autho
 
 **Short** — Show current DCR settings
 
-**Source** — `cmd/authserver/admin_dcr.go:20`
+**Source** — `cmd/authserver/admin_dcr.go:22`
 
 ## `authserver admin dcr set`
 
@@ -228,7 +230,7 @@ The `authserver` binary exposes the operator surface for the Authplane MCP Autho
 | --- | --- | --- | --- |
 | `--mode` | `string` |  | DCR mode: open, admin_only, approved_redirects |
 
-**Source** — `cmd/authserver/admin_dcr.go:44`
+**Source** — `cmd/authserver/admin_dcr.go:51`
 
 ## `authserver admin fronting`
 
@@ -992,6 +994,53 @@ The `authserver` binary exposes the operator surface for the Authplane MCP Autho
 **Short** — Run database migrations
 
 **Source** — `cmd/authserver/migrate.go:13`
+
+## `authserver oidc`
+
+<a id="cli-oidc"></a>
+
+**Synopsis** — `authserver oidc`
+
+**Short** — Upstream identity provider maintenance
+
+**Source** — `cmd/authserver/oidc.go:21`
+
+## `authserver oidc rebind`
+
+<a id="cli-oidc-rebind"></a>
+
+**Synopsis** — `authserver oidc rebind [flags]`
+
+**Short** — Tie the database to the configured upstream identity provider
+
+**Long**
+
+> Records the configured upstream identity provider as the one this
+> database's federated users belong to, so the server starts after the upstream
+> changed.
+> 
+> Only one upstream is supported and federated users are keyed by its subject.
+> Use this only when the provider is the same one under a new address (for
+> example a new issuer URL) and keeps issuing the same subjects. For a
+> different provider, delete the federated users or use a new database instead.
+> 
+> Without --confirm it prints the stored and configured upstream and the number
+> of federated users, and changes nothing.
+
+### Optional flags
+
+| Flag | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `--confirm` | `bool` | `false` | store the configured upstream (without it nothing changes) |
+
+### Examples
+
+```bash
+authserver oidc rebind
+  authserver oidc rebind --confirm
+```
+
+**Source** — `cmd/authserver/oidc.go:26`
 
 ## `authserver purge`
 

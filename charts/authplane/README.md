@@ -1,6 +1,6 @@
 # Authplane Helm Chart
 
-[Authplane](https://github.com/authplane/authserver) is a self-hosted OAuth 2.1 Authorization Server for the Model Context Protocol (MCP).
+[Authplane](https://github.com/AuthPlane/authserver) is a self-hosted OAuth 2.1 Authorization Server for the Model Context Protocol (MCP).
 
 ## Prerequisites
 
@@ -27,7 +27,7 @@ helm install authplane ./charts/authplane \
 
 ```bash
 helm install authplane oci://ghcr.io/authplane/charts/authplane \
-  --version 0.4.4 \
+  --version 0.4.5 \
   -f values-production.yaml
 ```
 

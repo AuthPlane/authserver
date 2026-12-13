@@ -95,11 +95,16 @@ takes as a constructor argument.
 
 The shared implementation lives in
 [`internal/adapters/static/secret_env.go`](../../internal/adapters/static/secret_env.go) as
-`static.EnvSecrets`, wired via `static.NewEnvSecrets()` in `cmd/authserver/serve.go`.
+`static.EnvSecrets`. `cmd/authserver/serve.go` wires it through
+`static.NewConfigSecretBackend(fieldEnc)`
+([`internal/adapters/static/config_secret_backend.go`](../../internal/adapters/static/config_secret_backend.go)),
+which rejects a raw secret when no data encryptor is configured, so broker
+secrets are only ever stored encrypted or named by `*_ref`.
 It calls `ValidEnvVarName` from
 [`internal/brokerproto/secretrules.go`](../../internal/brokerproto/secretrules.go)
 **before** consulting `os.Getenv`, so only `CONNECTOR_*` or
-`AUTHPLANE_VAULT_*` prefixed names succeed. **Do not bypass this
+`AUTHPLANE_VAULT_*` prefixed names succeed, except the server's own Vault
+settings such as `AUTHPLANE_VAULT_TOKEN`. **Do not bypass this
 check** — it prevents a malicious config row from naming `PATH` or
 `AWS_*` as a "client secret".
 
@@ -149,8 +154,10 @@ The admin API surface for BrokerProviders is byte-pass-through for
 `BrokerProviderPatch` in
 [`internal/ports/input/broker_provider_admin.go`](../../internal/ports/input/broker_provider_admin.go).
 In practice this means **you usually don't add fields to the admin
-DTO**; you add fields to your adapter's `config_data.go`, expose a
-`ValidateConfigData` method, and the admin layer wires it in.
+DTO**; you add fields to your adapter's `config_data.go` and validate them inside
+the adapter (`Vend` and `BuildConnectURL` parse `config_data` and return an
+error on a bad shape). There is no admin-side validation hook, so the first
+vend is where a bad `config_data` is reported.
 
 The matching CLI subcommand is `authserver admin provider`, defined in
 [`cmd/authserver/admin_provider.go`](../../cmd/authserver/admin_provider.go).
@@ -186,7 +193,7 @@ go test ./internal/brokerproto/... -count=1
 make test-unit
 make test-integration
 
-# Boundaries + lint + OSS hygiene + vulns:
+# Build + lint + boundaries + unit + integration + coverage + vulns:
 make ci-local
 
 # End-to-end:

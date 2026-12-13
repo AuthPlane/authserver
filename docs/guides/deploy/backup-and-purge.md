@@ -87,7 +87,7 @@ Add a second service that reuses the same image and storage env. The `profiles: 
 # Append to deploy/docker-compose.yml (or your own compose file)
 services:
   authserver-purge:
-    image: authplane/authserver:latest
+    image: authplane/authserver:0.2.5   # use the same tag as the authserver service
     command: ["purge"]                  # see docs/reference/cli.md#cli-purge
     environment:
       AUTHPLANE_STORAGE_DRIVER: postgres
@@ -105,7 +105,7 @@ Trigger from the host cron (preferred — keeps failures visible to standard hos
 0 * * * * cd /opt/authserver && docker compose run --rm authserver-purge >> /var/log/authserver-purge.log 2>&1
 ```
 
-For SQLite-on-volume deployments, mount the same `authserver-data` volume into the sidecar.
+For SQLite-on-volume deployments, mount the same volume into the sidecar (the stack's `data` volume, named `<project>_data`; find it with `docker volume ls`).
 
 ---
 
@@ -128,17 +128,28 @@ spec:
           restartPolicy: OnFailure
           containers:
             - name: purge
-              image: authplane/authserver:latest
-              args: ["purge", "--timeout=5m"]   # docs/reference/cli.md#cli-purge
-              envFrom:
-                - configMapRef: { name: authplane-config }
-                - secretRef:    { name: authplane-secrets }
+              image: authplane/authserver:0.2.5   # use the same tag as the serve Deployment
+              args: ["purge", "--timeout=5m", "--config", "/config/config.yaml"]   # docs/reference/cli.md#cli-purge
+              env:                       # same as the serve Deployment in kubernetes-raw.md
+                - name: AUTHPLANE_SESSION_SECRET
+                  valueFrom: { secretKeyRef: { name: authplane-secrets, key: session-secret } }
+                - name: AUTHPLANE_ADMIN_API_KEY
+                  valueFrom: { secretKeyRef: { name: authplane-secrets, key: admin-api-key } }
+                - name: AUTHPLANE_STORAGE_POSTGRES_DSN
+                  valueFrom: { secretKeyRef: { name: authplane-secrets, key: dsn } }
+                - name: AUTHPLANE_DATA_ENC_KEY   # the config names it: key_env: AUTHPLANE_DATA_ENC_KEY
+                  valueFrom: { secretKeyRef: { name: authplane-secrets, key: aes-master-key } }
+              volumeMounts:
+                - { name: config, mountPath: /config, readOnly: true }
               resources:
                 requests: { cpu: 50m,  memory: 64Mi }
                 limits:   { cpu: 500m, memory: 256Mi }
+          volumes:
+            - name: config
+              configMap: { name: authplane-config }
 ```
 
-The CronJob **must** share the same storage env (`AUTHPLANE_STORAGE_*`) as the `serve` Deployment — it talks to the same database. For alerting, hook a Job-failure handler (Argo CD `failed` event, kube-state-metrics `kube_job_failed`, Cloud-provider equivalent).
+The CronJob needs the config file and the secret env of the `serve` Deployment. Without `--config` and `AUTHPLANE_STORAGE_POSTGRES_DSN` it opens the built-in SQLite default and fails on a missing table. With the Helm chart, mount the chart's config Secret at `/etc/authplane` (`--config /etc/authplane/config.yaml`) and copy the `env` entries of the chart's Deployment instead. The CronJob **must** share the same storage settings as the `serve` Deployment — it talks to the same database. For alerting, hook a Job-failure handler (Argo CD `failed` event, kube-state-metrics `kube_job_failed`, Cloud-provider equivalent).
 
 ---
 
@@ -179,8 +190,10 @@ tar czf /var/backups/keys-$(date +%Y%m%d).tar.gz -C /var/lib/authserver keys
 For Compose, snapshot the volume:
 
 ```bash
+# deploy_data is <project>_data: the project name defaults to the directory of the
+# compose file (deploy/), so check the real name with `docker volume ls`.
 docker compose stop authserver
-docker run --rm -v authserver-data:/data -v "$PWD/backup:/backup" alpine \
+docker run --rm -v deploy_data:/data -v "$PWD/backup:/backup" alpine \
   tar czf /backup/authserver-$(date +%Y%m%d).tar.gz -C /data .
 docker compose start authserver
 ```
@@ -194,7 +207,7 @@ pg_dump --format=custom \
   > /var/backups/authplane-$(date +%Y%m%d).pgdump
 ```
 
-For Kubernetes, use a CronJob with the `postgres:18-alpine` image and the same DSN secret. For managed Postgres (RDS / Cloud SQL), rely on the provider's PITR snapshots and verify they cover the `signing_keys` table when [`signing.key_store: postgres_key`](../../reference/configuration.md#config-signing) is in use.
+For Kubernetes, use a CronJob with a `postgres` image whose major version is at least the server's (`pg_dump` can dump older servers, not newer ones; the chart's dev subchart runs PostgreSQL 17) and the same DSN secret. For managed Postgres (RDS / Cloud SQL), rely on the provider's PITR snapshots and verify they cover the `signing_keys` table when [`signing.key_store: postgres_key`](../../reference/configuration.md#config-signing) is in use.
 
 ### Signing keys
 
@@ -216,7 +229,7 @@ sudo -u authserver sh -c 'set -a; . /etc/authserver/secrets.env; exec /usr/local
 
 # Confirm tables shrink
 psql "$AUTHPLANE_STORAGE_POSTGRES_DSN" -c \
-  "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE relname IN ('dpop_nonces','refresh_tokens','sessions','jti');"
+  "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE relname IN ('dpop_nonces','refresh_tokens','auth_sessions','access_token_jtis','revoked_jtis');"
 
 # Confirm the schedule is enabled
 systemctl is-enabled authserver-purge.timer            # systemd

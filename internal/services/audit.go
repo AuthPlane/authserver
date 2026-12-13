@@ -54,7 +54,18 @@ func NewAuditService(store output.AuditStore, obs *observability.Provider) *Audi
 	}
 }
 
+// auditWriteTimeout bounds one audit write. The write does not inherit the
+// caller's cancellation (see Record), so this is what stops a stalled store
+// from holding the request.
+const auditWriteTimeout = 5 * time.Second
+
 // Record persists an audit event best-effort. It never fails the caller.
+//
+// The write ignores the caller's cancellation: an event describes something
+// that already happened (a committed change, a refusal already sent), so a
+// client that disconnects, or half-closes its connection the moment its
+// request is read, must not be able to keep the event out of the table. It
+// is bounded by auditWriteTimeout instead.
 //
 // A store failure emits the complete event to the structured log — every field,
 // so the record survives in the log sink and can be replayed — and increments
@@ -67,7 +78,9 @@ func (s *AuditService) Record(ctx context.Context, e audit.Event) {
 	e = s.stamp(ctx, e)
 	span.SetAttributes(attribute.String("audit.action", string(e.Action)))
 
-	if err := s.store.Record(ctx, &e); err != nil {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+	defer cancel()
+	if err := s.store.Record(wctx, &e); err != nil {
 		s.dropped(ctx, e, err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())

@@ -13,6 +13,7 @@ import (
 
 	"github.com/authplane/authserver/internal/crypto"
 	"github.com/authplane/authserver/internal/domain"
+	"github.com/authplane/authserver/internal/domain/audit"
 	"github.com/authplane/authserver/internal/domain/client"
 	"github.com/authplane/authserver/internal/domain/scope"
 	"github.com/authplane/authserver/internal/domain/token"
@@ -87,6 +88,7 @@ func (s *XAAPolicyService) CreatePolicy(ctx context.Context, req input.CreatePol
 		return nil, fmt.Errorf("save policy: %w", err)
 	}
 
+	s.recordAudit(ctx, audit.ActionXAAPolicyCreated, "policy="+p.ID+" idp="+p.IDPID)
 	s.logger.InfoContext(ctx, "xaa policy created",
 		"policy_id", p.ID,
 		"name", p.Name,
@@ -165,6 +167,7 @@ func (s *XAAPolicyService) UpdatePolicy(ctx context.Context, id string, req inpu
 		return nil, fmt.Errorf("update policy: %w", err)
 	}
 
+	s.recordAudit(ctx, audit.ActionXAAPolicyUpdated, fmt.Sprintf("policy=%s idp=%s enabled=%t", id, p.IDPID, p.Enabled))
 	s.logger.InfoContext(ctx, "xaa policy updated", "policy_id", id)
 	return p, nil
 }
@@ -179,6 +182,7 @@ func (s *XAAPolicyService) DeletePolicy(ctx context.Context, id string) error {
 		span.SetStatus(codes.Error, err.Error())
 		return err
 	}
+	s.recordAudit(ctx, audit.ActionXAAPolicyDeleted, "policy="+id)
 	s.logger.InfoContext(ctx, "xaa policy deleted", "policy_id", id)
 	return nil
 }
@@ -295,4 +299,11 @@ func joinScopes(scopes []string) string {
 		result += s
 	}
 	return result
+}
+
+// recordAudit writes an admin audit row for an XAA policy change.
+func (s *XAAPolicyService) recordAudit(ctx context.Context, action audit.Action, detail string) {
+	if s.audit != nil {
+		s.audit.Record(ctx, audit.NewEvent(action, "admin", "", "", detail))
+	}
 }

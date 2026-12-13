@@ -22,6 +22,7 @@ package serviceaccount
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -74,6 +75,7 @@ type Adapter struct {
 	httpClient     *http.Client
 	secretResolver output.SecretResolver
 	allowLoopback  bool
+	allowPrivate   bool
 	logger         *slog.Logger
 	tracer         trace.Tracer
 }
@@ -90,6 +92,18 @@ type Option func(*Adapter)
 // rejects loopback. Mirrors the oauth adapter's option.
 func WithAllowLoopback(allow bool) Option {
 	return func(a *Adapter) { a.allowLoopback = allow }
+}
+
+// WithAllowPrivateAddresses lets provider endpoints that are IP literals in
+// a private range (loopback, RFC 1918, CGNAT, ULA and the other reserved
+// ranges) through the pre-flight check, for a provider the operator runs on
+// a private network. Link-local and unspecified addresses, where the cloud
+// metadata endpoints live, stay refused. It is the
+// connect.allow_private_addresses setting; serve pairs it with a transport
+// built with ssrf.AllowPrivateExceptLinkLocal so a hostname that resolves
+// to a private address is reachable too.
+func WithAllowPrivateAddresses() Option {
+	return func(a *Adapter) { a.allowPrivate = true }
 }
 
 // WithObservability supplies the logger and tracer the adapter's outbound
@@ -277,14 +291,18 @@ func (a *Adapter) postToken(ctx context.Context, p *resource.BrokerProvider, cfg
 		if status != 0 {
 			span.SetAttributes(attribute.Int("http.status_code", status))
 		}
+		kind := ssrfBlockKind(safeErr)
+		if kind != "" {
+			span.SetAttributes(attribute.String("ssrf.blocked", kind))
+		}
 		span.RecordError(safeErr)
 		span.SetStatus(codes.Error, safeErr.Error())
 		a.logger.WarnContext(ctx, issueFailureMsg,
-			"provider_slug", p.Slug, "status", status, "error", safeErr)
+			"provider_slug", p.Slug, "status", status, "ssrf_blocked", kind, "error", safeErr)
 		return err
 	}
 
-	if err := validateExternalURL(cfg.TokenURL, a.allowLoopback); err != nil {
+	if err := a.validateURL(cfg.TokenURL); err != nil {
 		return tokenResponse{}, fail(err, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.TokenURL,
@@ -298,7 +316,7 @@ func (a *Adapter) postToken(ctx context.Context, p *resource.BrokerProvider, cfg
 
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		err = fmt.Errorf("service_account: token request: %w", err)
+		err = withPrivateHint(fmt.Errorf("service_account: token request: %w", err))
 		return tokenResponse{}, fail(err, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -348,6 +366,18 @@ func parseTokenResponse(body []byte) (tokenResponse, error) {
 // cmd/authserver/serve.go, which resolves at dial time and refuses the
 // connection. allowLoopback is set only by tests pointing at httptest.
 func validateExternalURL(rawURL string, allowLoopback bool) error {
+	return checkExternalURL(rawURL, allowLoopback, false)
+}
+
+// validateURL runs the pre-flight check with this adapter's options.
+func (a *Adapter) validateURL(rawURL string) error {
+	return checkExternalURL(rawURL, a.allowLoopback, a.allowPrivate)
+}
+
+// checkExternalURL is validateExternalURL with the
+// connect.allow_private_addresses relaxation: with allowPrivate a private
+// literal passes, but link-local and unspecified addresses never do.
+func checkExternalURL(rawURL string, allowLoopback, allowPrivate bool) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("service_account: invalid URL: %w", err)
@@ -357,14 +387,20 @@ func validateExternalURL(rawURL string, allowLoopback bool) error {
 	if ip == nil {
 		return nil
 	}
+	if ssrf.IsLinkLocalIP(ip) {
+		return fmt.Errorf("service_account: URL points to a link-local or unspecified address (cloud metadata range): %s: %w", host, ssrf.ErrBlockedLinkLocal)
+	}
 	if ip.IsLoopback() && allowLoopback {
+		return nil
+	}
+	if allowPrivate {
 		return nil
 	}
 	// See sibling oauth adapter — delegating to ssrf.IsPrivateIP keeps the
 	// pre-flight and the dial-time block in lockstep on the IANA special-use
 	// registries (RFC 6598, 5737, 2544, 3849, 4291, etc.).
 	if ssrf.IsPrivateIP(ip) {
-		return fmt.Errorf("service_account: URL points to a non-routable address: %s", host)
+		return fmt.Errorf("service_account: URL points to a non-routable address: %s: %w (%s)", host, ssrf.ErrBlockedPrivateIP, privateHint)
 	}
 	return nil
 }
@@ -387,19 +423,13 @@ func mapScopes(r *resource.Resource, requested []string) []string {
 	}
 	index := make(map[string]string, len(r.Scopes))
 	for _, s := range r.Scopes {
-		index[s.Name] = s.Upstream
+		index[s.Name] = s.UpstreamName()
 	}
 	out := make([]string, 0, len(requested))
 	for _, fine := range requested {
-		upstream, ok := index[fine]
-		if !ok {
-			continue
+		if upstream, ok := index[fine]; ok {
+			out = append(out, upstream)
 		}
-		if upstream == "" {
-			out = append(out, fine)
-			continue
-		}
-		out = append(out, upstream)
 	}
 	return out
 }
@@ -409,4 +439,30 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+// privateHint names the setting that lets a provider on a private network
+// through, in the error an operator sees when the guard refuses one.
+const privateHint = "set connect.allow_private_addresses (AUTHPLANE_CONNECT_ALLOW_PRIVATE_ADDRESSES) for a provider on a private network"
+
+// withPrivateHint adds privateHint to a dial-time refusal of a private
+// address; other errors, a link-local refusal included, pass unchanged.
+func withPrivateHint(err error) error {
+	if errors.Is(err, ssrf.ErrBlockedPrivateIP) {
+		return fmt.Errorf("%w (%s)", err, privateHint)
+	}
+	return err
+}
+
+// ssrfBlockKind reports why the SSRF guard refused a call ("private" or
+// "link_local"), or "" when it did not, for the span attribute and log field
+// that tell a guard refusal from an upstream failure.
+func ssrfBlockKind(err error) string {
+	switch {
+	case errors.Is(err, ssrf.ErrBlockedLinkLocal):
+		return "link_local"
+	case errors.Is(err, ssrf.ErrBlockedPrivateIP):
+		return "private"
+	}
+	return ""
 }

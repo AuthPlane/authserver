@@ -3,6 +3,7 @@ package brokerproto
 import (
 	"fmt"
 	"regexp"
+	"sync"
 )
 
 // validEnvVarName matches environment variable names that the brokerproto
@@ -11,9 +12,49 @@ import (
 // having the adapter return its value as a "client secret".
 var validEnvVarName = regexp.MustCompile(`^(CONNECTOR_|AUTHPLANE_VAULT_)[A-Z][A-Z0-9_]*$`)
 
+// serverVaultEnvVars are the server's own Vault settings. They share the
+// AUTHPLANE_VAULT_ prefix with operator-managed secrets but must never be
+// handed out as a broker client secret: an admin could otherwise name
+// AUTHPLANE_VAULT_TOKEN as a provider's client_secret_ref and have the token
+// sent to a token_url they control.
+var serverVaultEnvVars = map[string]struct{}{
+	"AUTHPLANE_VAULT_ADDR":              {},
+	"AUTHPLANE_VAULT_TOKEN":             {},
+	"AUTHPLANE_VAULT_APPROLE_MOUNT":     {},
+	"AUTHPLANE_VAULT_APPROLE_ROLE_ID":   {},
+	"AUTHPLANE_VAULT_APPROLE_SECRET_ID": {},
+	"AUTHPLANE_VAULT_TIMEOUT":           {},
+	"AUTHPLANE_VAULT_TRANSIT_KEY_NAME":  {},
+	"AUTHPLANE_VAULT_TRANSIT_MOUNT":     {},
+}
+
+// reservedEnvVars holds env var names the running server's own config uses
+// for its secrets (data-encryption keys, Vault credentials named through a
+// *_env key). An operator may give them any name, including one that matches
+// the broker pattern, so serve registers them at startup.
+var reservedEnvVars sync.Map
+
+// ReserveEnvVarNames marks names as the server's own secrets: from then on
+// ValidEnvVarName refuses them, so no broker provider row can name one as
+// its client secret. Empty names are ignored.
+func ReserveEnvVarNames(names ...string) {
+	for _, n := range names {
+		if n != "" {
+			reservedEnvVars.Store(n, struct{}{})
+		}
+	}
+}
+
 // ValidEnvVarName reports whether name matches the allowed pattern
-// (CONNECTOR_* or AUTHPLANE_VAULT_* prefix, uppercase + digits + underscores).
+// (CONNECTOR_* or AUTHPLANE_VAULT_* prefix, uppercase + digits + underscores)
+// and is not one of the server's own secrets.
 func ValidEnvVarName(name string) bool {
+	if _, own := serverVaultEnvVars[name]; own {
+		return false
+	}
+	if _, own := reservedEnvVars.Load(name); own {
+		return false
+	}
 	return validEnvVarName.MatchString(name)
 }
 

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://authplane.ai/testdata/schema/oauth2-token-response.schema.json",
+  "title": "OAuth 2.0 access token response (RFC 6749 section 5.1), as AuthPlane accepts it",
+  "$comment": "Project-maintained from RFC 6749 sections 5.1 and 7.1 and Facebook's Graph oauth/access_token response. token_type is compared case-insensitively.",
+  "type": "object",
+  "required": ["access_token", "token_type"],
+  "properties": {
+    "access_token": {"type": "string", "minLength": 1},
+    "token_type": {"type": "string", "pattern": "^[Bb][Ee][Aa][Rr][Ee][Rr]$"},
+    "expires_in": {"type": "integer", "minimum": 0},
+    "refresh_token": {"type": "string"},
+    "scope": {"type": "string"}
+  }
+}

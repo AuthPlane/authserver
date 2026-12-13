@@ -70,6 +70,9 @@ func (noopIssuanceStore) Revoke(_ context.Context, _ string) error {
 func (noopIssuanceStore) RevokeFamily(_ context.Context, _, _, _ string) (int, error) {
 	panic("noopIssuanceStore: RevokeFamily should not be called in this test")
 }
+func (noopIssuanceStore) RevokeBySubject(_ context.Context, _ string) (int, error) {
+	panic("noopIssuanceStore: RevokeBySubject should not be called in this test")
+}
 func (noopIssuanceStore) ListForUser(_ context.Context, _ string, _ time.Time) ([]*resource.Issuance, error) {
 	panic("noopIssuanceStore: ListForUser should not be called in this test")
 }

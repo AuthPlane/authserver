@@ -14,6 +14,7 @@ import (
 
 	"github.com/authplane/authserver/internal/crypto"
 	"github.com/authplane/authserver/internal/domain"
+	"github.com/authplane/authserver/internal/domain/audit"
 	"github.com/authplane/authserver/internal/domain/xaa"
 	"github.com/authplane/authserver/internal/observability"
 	"github.com/authplane/authserver/internal/ports/input"
@@ -31,6 +32,7 @@ type SubjectMappingService struct {
 	logger       *slog.Logger
 	tracer       trace.Tracer
 	metrics      *observability.Metrics
+	audit        AuditRecorder
 }
 
 // NewSubjectMappingService creates a new subject mapping service.
@@ -53,6 +55,21 @@ func NewSubjectMappingService(
 		logger:       obs.Logger.With("component", "subject_mapping"),
 		tracer:       obs.Tracer,
 		metrics:      obs.Metrics,
+	}
+}
+
+// WithAudit records admin changes to subject mappings. A mapping decides
+// which local user a federated subject becomes, so creating or deleting one
+// must leave a trail.
+func (s *SubjectMappingService) WithAudit(a AuditRecorder) *SubjectMappingService {
+	s.audit = a
+	return s
+}
+
+// recordAudit writes an admin audit row for a subject-mapping change.
+func (s *SubjectMappingService) recordAudit(ctx context.Context, action audit.Action, detail string) {
+	if s.audit != nil {
+		s.audit.Record(ctx, audit.NewEvent(action, "admin", "", "", detail))
 	}
 }
 
@@ -101,6 +118,7 @@ func (s *SubjectMappingService) CreateMapping(ctx context.Context, req input.Cre
 		return nil, fmt.Errorf("save mapping: %w", err)
 	}
 
+	s.recordAudit(ctx, audit.ActionXAAMappingCreated, "mapping="+m.ID+" idp="+m.IDPID+" local_user="+m.LocalUserID)
 	s.logger.InfoContext(ctx, "subject mapping created",
 		"mapping_id", m.ID,
 		"idp_id", m.IDPID,
@@ -140,6 +158,7 @@ func (s *SubjectMappingService) DeleteMapping(ctx context.Context, id string) er
 		span.SetStatus(codes.Error, err.Error())
 		return err
 	}
+	s.recordAudit(ctx, audit.ActionXAAMappingDeleted, "mapping="+id)
 	s.logger.InfoContext(ctx, "subject mapping deleted", "mapping_id", id)
 	return nil
 }
@@ -154,6 +173,10 @@ var errMappedUserInactive = fmt.Errorf("%w: the mapped local user is disabled", 
 //
 // In "strict" mode, a subject mapping must exist or the request is rejected.
 // In "auto_map" mode, if no mapping exists, the iss:sub pair is used.
+//
+// A mapping-store failure returns a plain error, whatever the mode: falling
+// back to iss:sub (auto_map) or refusing (strict) would let store health
+// decide the token's subject or report an outage as a denial.
 //
 // A mapping that resolves to a local user is honored only while that user is
 // active: the token's sub then names a local account, and every other grant
@@ -175,16 +198,30 @@ func (s *SubjectMappingService) ResolveSubject(
 	ctx, span := s.tracer.Start(ctx, "SubjectMappingService.ResolveSubject")
 	defer span.End()
 
-	// Try to find an explicit mapping.
+	// Try to find an explicit mapping. Only "no mapping" falls through to the
+	// mode's rule: a store that could not be read must not decide the token's
+	// subject, so its failure is a plain error -- a server fault, not a
+	// refusal and not an auto_map resolution.
 	m, err := s.mappingStore.GetMapping(ctx, idpID, idpSubject)
+	if err != nil && !errors.Is(err, domain.ErrSubjectMappingNotFound) {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "subject mapping lookup failed")
+		return "", fmt.Errorf("look up subject mapping: %w", err)
+	}
 	if err == nil && m != nil {
 		if m.LocalUserID != "" {
 			if err := s.checkLocalUserActive(ctx, m.LocalUserID); err != nil {
 				span.RecordError(err)
-				span.SetStatus(codes.Error, "mapped local user inactive")
-				s.metrics.XAASubjectResolutions.Add(ctx, 1, otelmetric.WithAttributes(
-					attribute.String("result", "denied"),
-				))
+				// Only a disabled user is a denial; a user store
+				// that could not be read is a fault and is not counted.
+				if errors.Is(err, errMappedUserInactive) {
+					span.SetStatus(codes.Error, "mapped local user inactive")
+					s.metrics.XAASubjectResolutions.Add(ctx, 1, otelmetric.WithAttributes(
+						attribute.String("result", "denied"),
+					))
+				} else {
+					span.SetStatus(codes.Error, "mapped local user lookup failed")
+				}
 				return "", err
 			}
 			s.logger.InfoContext(ctx, "subject resolved via mapping",

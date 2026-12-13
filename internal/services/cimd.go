@@ -92,6 +92,32 @@ func NewCIMDService(
 	return s
 }
 
+// registrationPolicy returns the DCR policy in force for a CIMD
+// auto-registration, or refuses it: admin_only refuses, and so does a mode
+// it does not recognize (default-deny, as DCRService.enforceMode), or a
+// provider that fails.
+func (s *CIMDService) registrationPolicy(ctx context.Context, span trace.Span, clientID string) (output.DCRMode, error) {
+	policy, err := s.modeProvider.Get(ctx)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "cimd blocked: dcr mode provider failed during VerifyCIMD", "error", err)
+		span.RecordError(err)
+		return output.DCRMode{}, fmt.Errorf("get dcr mode: %w", err)
+	}
+	switch policy.Mode {
+	case "open", "approved_redirects":
+		return policy, nil
+	case "admin_only":
+		span.SetStatus(codes.Error, "cimd blocked by dcr admin_only")
+		s.logger.WarnContext(ctx, "cimd auto-registration blocked by DCR admin_only mode", "client_id", clientID)
+		return output.DCRMode{}, domain.ErrRegistrationDisabled
+	default:
+		span.SetStatus(codes.Error, "cimd blocked by unknown dcr mode")
+		s.logger.ErrorContext(ctx, "cimd auto-registration blocked by unknown DCR mode",
+			"client_id", clientID, "mode", policy.Mode)
+		return output.DCRMode{}, fmt.Errorf("unknown dcr mode: %s", policy.Mode)
+	}
+}
+
 // VerifyCIMD fetches and validates a CIMD document, then creates or updates the client.
 func (s *CIMDService) VerifyCIMD(ctx context.Context, clientID string) (*client.Client, error) {
 	ctx, span := s.tracer.Start(ctx, "CIMDService.VerifyCIMD")
@@ -118,32 +144,11 @@ func (s *CIMDService) VerifyCIMD(ctx context.Context, clientID string) (*client.
 		return nil, domain.ErrRegistrationDisabled
 	}
 
-	// Enforce DCR policy before CIMD auto-registration.
-	// CIMD must not bypass admin_only or approved_redirects restrictions.
-	policy, err := s.modeProvider.Get(ctx)
-	if err != nil {
-		s.logger.ErrorContext(ctx, "cimd blocked: dcr mode provider failed during VerifyCIMD", "error", err)
-		span.RecordError(err)
-		return nil, fmt.Errorf("get dcr mode: %w", err)
-	}
-
-	// Fail closed on an unrecognized mode: mirror DCRService.enforceMode's
-	// allowlist posture (default-deny) instead of falling through to
-	// auto-registration. Keeps both registration paths in agreement.
-	switch policy.Mode {
-	case "open", "approved_redirects", "admin_only":
-		// recognized mode
-	default:
-		span.SetStatus(codes.Error, "cimd blocked by unknown dcr mode")
-		s.logger.ErrorContext(ctx, "cimd auto-registration blocked by unknown DCR mode",
-			"client_id", clientID, "mode", policy.Mode)
-		return nil, fmt.Errorf("unknown dcr mode: %s", policy.Mode)
-	}
-
-	if policy.Mode == "admin_only" {
-		span.SetStatus(codes.Error, "cimd blocked by dcr admin_only")
-		s.logger.WarnContext(ctx, "cimd auto-registration blocked by DCR admin_only mode", "client_id", clientID)
-		return nil, domain.ErrRegistrationDisabled
+	// Enforce DCR policy before CIMD auto-registration, before anything is
+	// fetched. CIMD must not bypass admin_only or approved_redirects
+	// restrictions.
+	if _, err := s.registrationPolicy(ctx, span, clientID); err != nil {
+		return nil, err
 	}
 
 	// The fetch duration is recorded by the fetcher, around the outbound round
@@ -160,6 +165,13 @@ func (s *CIMDService) VerifyCIMD(ctx context.Context, clientID string) (*client.
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+	// Again after the fetch, which can take as long as the fetch timeout:
+	// registration closed in the meantime (admin_only, or another
+	// approved-redirects list) applies to this client too.
+	policy, err := s.registrationPolicy(ctx, span, clientID)
+	if err != nil {
 		return nil, err
 	}
 

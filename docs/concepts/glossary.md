@@ -153,24 +153,15 @@ useless without the private key.
 
 **See also:** [DPoP and proof of possession](dpop-and-proof-of-possession.md).
 
-### glossary-fronted-backend
-
-A resource whose `backend_kind` is `fronted`. The AS acts as the OAuth front
-door for a downstream MCP server that does its own authorization decisioning
-— authserver brokers discovery, login, and consent but the downstream
-resource server vends its own tokens. Used in topologies where an existing
-resource server cannot be re-architected to consume AS-signed JWTs.
-
-**See also:** [Resources and scopes](resources-and-scopes.md), [Broker vs Mint](broker-vs-mint.md).
-
 ### glossary-fronting-link
 
-The persisted link between a Fronted resource and its downstream resource
-server's authorization endpoint. Tells authserver where to redirect the user
-agent during the front-door flow and where to verify tokens minted by the
-downstream RS.
+An operator-declared link between a Mint resource (the source, the gateway)
+and a Broker or Mint resource (the target), created with `POST /admin/fronting`.
+It is not a backend kind. The link's `scope_map` says which source-side
+scopes map to which target scopes when the gateway exchanges a token, and it
+stands in for the consent row on that exchange.
 
-**See also:** [Resources and scopes](resources-and-scopes.md).
+**See also:** [Resources and scopes](resources-and-scopes.md), [Broker vs Mint](broker-vs-mint.md).
 
 ### glossary-introspection
 
@@ -267,8 +258,8 @@ checked-and-recorded atomically. Entries age out after the proof lifetime.
 ### glossary-resource
 
 A row in the AS's `resources` table representing a downstream system the AS
-issues tokens for. Each resource has a `backend_kind` (`mint`, `broker`, or
-`fronted`), a slug, a scope catalog, and an exchange policy.
+issues tokens for. Each resource has a `backend_kind` (`mint` or
+`broker`), a slug, a scope catalog, and an exchange policy.
 
 **See also:** [Resources and scopes](resources-and-scopes.md).
 
@@ -336,7 +327,7 @@ language.
 
 ### glossary-xaa
 
-External Authorization Assertion. A pattern where a trusted upstream AS
+Cross App Access (XAA, ID-JAG). A pattern where a trusted upstream AS
 issues a signed JWT asserting a user's identity, and authserver consumes it
 via the JWT Bearer grant (RFC 7523) to mint local tokens. Lets authserver
 front-end an existing federated identity stack without acting as the IdP.

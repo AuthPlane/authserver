@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -1608,5 +1609,153 @@ func TestSubjectMapping_CreateRefusesUnknownLocalUser(t *testing.T) {
 		IDPID: idpEntity.ID, IDPSubject: "user@acme.com", LocalUserID: "real-user",
 	}); err != nil {
 		t.Fatalf("mapping to an existing user refused: %v", err)
+	}
+}
+
+// TestJWTBearerGrant_BlankScope_NeverWidensBeyondClientAndAssertion pins the
+// blank-scope fix: a scope parameter made only of whitespace is an omitted
+// scope, and an XAA policy can only narrow the client and assertion set.
+// Before the fix a blank scope parsed to an empty request, the policy read
+// that as "no request" and its maximum ("wide") was issued even though
+// neither the client nor the assertion carried it.
+func TestJWTBearerGrant_BlankScope_NeverWidensBeyondClientAndAssertion(t *testing.T) {
+	for _, blank := range []string{" ", "\t", "  ", " \t "} {
+		t.Run(fmt.Sprintf("%q", blank), func(t *testing.T) {
+			setup := newJWTBearerWithPolicySetup(t, "auto_map")
+			setup.savePermissivePolicy(t, []string{"ping", "pong", "wide"})
+			c, secret := setup.createJWTBearerClient(t, "ping pong")
+
+			assertion := setup.validAssertion(c.ID)
+			assertion.Scope = "ping"
+			resp, err := setup.svc.GrantJWTBearer(context.Background(), input.JWTBearerRequest{
+				Assertion: setup.signTestIDJAG(t, assertion), ClientID: c.ID, ClientSecret: secret,
+				Scope: blank,
+			})
+			if err != nil {
+				t.Fatalf("grant: %v", err)
+			}
+			if resp.Scope != "ping" {
+				t.Fatalf("scope = %q, want ping (client ∩ assertion; a blank scope is an omitted scope)", resp.Scope)
+			}
+		})
+	}
+}
+
+// TestJWTBearerGrant_BlankScope_NoAssertionScope_ClientCeiling covers the
+// same request with an assertion that carries no scope: the client's own
+// registration is the ceiling, never the policy's wider maximum.
+func TestJWTBearerGrant_BlankScope_NoAssertionScope_ClientCeiling(t *testing.T) {
+	setup := newJWTBearerWithPolicySetup(t, "auto_map")
+	setup.savePermissivePolicy(t, []string{"ping", "wide"})
+	c, secret := setup.createJWTBearerClient(t, "ping")
+
+	assertion := setup.validAssertion(c.ID)
+	assertion.Scope = ""
+	resp, err := setup.svc.GrantJWTBearer(context.Background(), input.JWTBearerRequest{
+		Assertion: setup.signTestIDJAG(t, assertion), ClientID: c.ID, ClientSecret: secret,
+		Scope: "   ",
+	})
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	if resp.Scope != "ping" {
+		t.Fatalf("scope = %q, want ping (the client ceiling)", resp.Scope)
+	}
+}
+
+// TestJWTBearerGrant_BlankScope_ExceedsPolicy_Denied pins the upgrade note: a
+// blank scope asks for the client and assertion scopes, and when no policy's
+// scopes cover them the grant is refused rather than given the policy's list.
+func TestJWTBearerGrant_BlankScope_ExceedsPolicy_Denied(t *testing.T) {
+	setup := newJWTBearerWithPolicySetup(t, "auto_map")
+	setup.savePermissivePolicy(t, []string{"ping"})
+	c, secret := setup.createJWTBearerClient(t, "ping pong")
+
+	assertion := setup.validAssertion(c.ID)
+	assertion.Scope = ""
+	resp, err := setup.svc.GrantJWTBearer(context.Background(), input.JWTBearerRequest{
+		Assertion: setup.signTestIDJAG(t, assertion), ClientID: c.ID, ClientSecret: secret,
+		Scope: " ",
+	})
+	if !errors.Is(err, domain.ErrAssertionPolicyDenied) {
+		t.Fatalf("err = %v (resp %+v), want ErrAssertionPolicyDenied", err, resp)
+	}
+}
+
+// TestJWTBearerGrant_BlankScope_NoPolicyEngine_ClientAndAssertion covers a
+// deployment without the XAA policy engine: a blank scope is an omitted one
+// and gets the client and assertion scopes, not a scope-less token.
+func TestJWTBearerGrant_BlankScope_NoPolicyEngine_ClientAndAssertion(t *testing.T) {
+	setup := newJWTBearerTestSetup(t)
+	c, secret := setup.createJWTBearerClient(t, "read write delete")
+
+	resp, err := setup.svc.GrantJWTBearer(context.Background(), input.JWTBearerRequest{
+		Assertion: setup.signTestIDJAG(t, setup.validAssertion(c.ID)), ClientID: c.ID, ClientSecret: secret,
+		Scope: "\t",
+	})
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	if resp.Scope != "read write" {
+		t.Fatalf("scope = %q, want \"read write\" (client ∩ assertion)", resp.Scope)
+	}
+}
+
+// failingSubjectMappingStore fails every GetMapping, as a store that cannot be
+// read does.
+type failingSubjectMappingStore struct{ output.SubjectMappingStore }
+
+var errMappingStoreDown = errors.New("subject mapping store unavailable")
+
+func (failingSubjectMappingStore) GetMapping(context.Context, string, string) (*xaa.SubjectMapping, error) {
+	return nil, errMappingStoreDown
+}
+
+// TestJWTBearerGrant_MappingStoreFailure_IsServerFault pins that a mapping
+// store that cannot be read decides nothing. Before, auto_map issued a token
+// for the federated iss:sub (a different identity from the mapped local user,
+// so force-logout of that user missed it), and strict reported the outage as
+// a "no mapping" refusal. Now both modes return the store error, which the
+// token endpoint answers as a server error, and no denial is audited.
+func TestJWTBearerGrant_MappingStoreFailure_IsServerFault(t *testing.T) {
+	for _, mode := range []string{"auto_map", "strict"} {
+		t.Run(mode, func(t *testing.T) {
+			setup := newJWTBearerTestSetupWithMode(t, mode)
+			obs := testObs()
+			policySvc := services.NewXAAPolicyService(
+				setup.h.Stores.XAAPolicy, setup.h.Stores.IDP,
+				obs, services.NewAuditService(setup.h.Stores.Audit, obs),
+			)
+			mappingSvc := services.NewSubjectMappingService(
+				failingSubjectMappingStore{setup.h.Stores.SubjectMapping},
+				setup.h.Stores.IDP, setup.h.Stores.User, obs,
+			)
+			setup.svc.WithPolicy(policySvc, mappingSvc)
+			setup.savePermissivePolicy(t, nil)
+			c, secret := setup.createJWTBearerClient(t, "read write")
+
+			resp, err := setup.svc.GrantJWTBearer(context.Background(), input.JWTBearerRequest{
+				Assertion: setup.signTestIDJAG(t, setup.validAssertion(c.ID)), ClientID: c.ID, ClientSecret: secret, Scope: "read",
+			})
+			if resp != nil {
+				t.Fatalf("issued a token (%+v) while the mapping store was down", resp)
+			}
+			if !errors.Is(err, errMappingStoreDown) {
+				t.Fatalf("err = %v, want the store error", err)
+			}
+			var de domain.Error
+			if errors.As(err, &de) {
+				t.Fatalf("err = %v is a domain error (%s); a store failure must surface as a server error", err, de.Code())
+			}
+			rows, qerr := setup.h.Stores.Audit.Query(context.Background(), output.AuditFilter{
+				Action: "jwt_bearer.denied", ClientID: c.ID, Limit: 50,
+			})
+			if qerr != nil {
+				t.Fatalf("query audit: %v", qerr)
+			}
+			if len(rows) != 0 {
+				t.Fatalf("a store failure was audited as a denial: %+v", rows)
+			}
+		})
 	}
 }

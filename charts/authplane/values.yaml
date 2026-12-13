@@ -18,12 +18,14 @@ fullnameOverride: ""
 
 # -- Authplane configuration rendered as config.yaml inside a Secret.
 # Maps directly to the Authplane YAML config schema.
-# See https://github.com/authplane/authserver/blob/main/deploy/config.yaml for reference.
+# See https://github.com/AuthPlane/authserver/blob/main/deploy/config.yaml for reference.
 # When vault.signing.enabled=true, the chart auto-injects vault_transit config.
 config:
   server:
     # -- REQUIRED: OAuth 2.1 issuer identifier. Must match the external URL.
     issuer: ""
+    # -- Keep ":9000" (rendering fails otherwise): the chart's container port, Service,
+    # probes and NetworkPolicy use 9000. Publish another port with service.port.
     address: ":9000"
     # -- Allowed CORS origins. Set to ["*"] for development.
     allowed_origins: []
@@ -63,10 +65,9 @@ config:
       # token / approle.role_id are sourced from the Vault Secret via env vars
       # when vault.signing.enabled=true. Set inline only for non-Helm wiring.
     # -- Postgres-backed signing key store (HA). Requires storage.driver=postgres
-    # AND data_encryption.driver to be configured.
+    # AND data_encryption.driver to be configured: the keys are encrypted by it.
     postgres_key:
-      # -- Env var name holding the key-encryption key (only when
-      # data_encryption.driver=aes_master).
+      # -- Read but not used (the data_encryption driver encrypts the keys). Leave empty.
       encryption_key_env: ""
   data_encryption:
     # -- Data encryption driver: "" (none) | "aes_master" | "vault_transit_encrypt"
@@ -124,7 +125,11 @@ config:
     max_tracked_identities: 250000
   admin:
     enabled: true
+    # -- Keep ":9001" (rendering fails otherwise): the chart's container port, admin
+    # Service, ServiceMonitor and NetworkPolicy use 9001. Publish another port with service.adminPort.
     address: ":9001"
+    # -- Idle keep-alive timeout of the Admin API
+    idle_timeout: 120s
   # -- Upstream OIDC provider for federated login (Google, Okta, etc.)
   # When enabled, users see a "Continue with [display_name]" button on the login page.
   oidc:
@@ -151,10 +156,18 @@ config:
     redirect_uri: ""
     # -- Local email/password login alongside the OIDC button. false disables it entirely: the form is hidden and POST /login answers 404.
     show_local_login: true
-    # -- Auto-add "groups" scope if upstream supports it (Okta: yes, Google: no)
-    include_groups_scope: false
+    # -- Ask the upstream for the "groups" scope when its discovery document lists it
+    # (Okta: yes, Google: no, so it is skipped there). Same default as the server.
+    include_groups_scope: true
     # -- Dex connector_id parameter (alphanumeric + hyphens). Optional.
     connector_id: ""
+    # -- "oidc" (default) or "oauth2" (Facebook and other plain OAuth 2.0 providers; see docs/guides/federation/facebook.md)
+    protocol: oidc
+    # oauth2 only: authorization_endpoint, token_endpoint, userinfo_endpoint (https),
+    # token_endpoint_auth_method (client_secret_basic | client_secret_post),
+    # userinfo_appsecret_proof, claims: {subject, email, name}
+    # -- Let the server reach an IdP on a private network (in-cluster Keycloak, Dex or Authentik; loopback; RFC 1918). Link-local addresses such as the cloud metadata endpoint stay blocked. Allowed in production; the server logs a warning while it is on.
+    allow_private_addresses: false
   # -- Client credentials grant (RFC 6749 Section 4.4) for machine-to-machine tokens.
   client_credentials:
     enabled: true
@@ -256,6 +269,8 @@ config:
     allowed_return_urls: []
     # -- Base URL for OAuth callbacks. Defaults to server.issuer when empty.
     redirect_base_url: ""
+    # -- Let Broker provider calls (code exchange, refresh, revoke) reach a provider on a private network (self-hosted GitLab, Jira Data Center, an internal OAuth server; loopback; RFC 1918). Link-local addresses such as the cloud metadata endpoint stay blocked. Allowed in production; the server logs a warning while it is on. While on, an Admin API key holder can make the server send token and revoke requests to an internal service, so keep it off unless a provider needs it.
+    allow_private_addresses: false
     # state_secret is intentionally not exposed here — set via secrets.connectStateSecret.
 
 # -- Use a pre-existing Secret containing the full config.yaml.
@@ -293,7 +308,7 @@ secrets:
 # PostgreSQL subchart (Bitnami)
 # ---------------------------------------------------------------------------
 postgresql:
-  # -- Deploy a PostgreSQL instance via the Bitnami subchart.
+  # -- Deploy a PostgreSQL instance via the Bitnami subchart (dev and testing only).
   # Disabled by default — production users should use externalDatabase.
   enabled: false
   auth:
@@ -301,6 +316,19 @@ postgresql:
     password: ""
     database: authplane
     existingSecret: ""
+  # Bitnami moved its versioned images to the bitnamilegacy namespace in 2025;
+  # docker.io/bitnami/postgresql:17.2.0-debian-12-r10 no longer exists.
+  image:
+    repository: bitnamilegacy/postgresql
+  volumePermissions:
+    image:
+      repository: bitnamilegacy/os-shell
+
+# -- Helm globals. The Bitnami subchart refuses images outside its own
+# namespace unless allowInsecureImages is true (needed for bitnamilegacy).
+global:
+  security:
+    allowInsecureImages: true
 
 # ---------------------------------------------------------------------------
 # External database (when postgresql.enabled=false)
@@ -312,13 +340,16 @@ externalDatabase:
   port: 5432
   # -- Database user
   user: authplane
-  # -- Database password (ignored if existingSecret is set)
+  # -- Database password (ignored if existingSecret is set). It goes into the DSN
+  # as is, so use a URL-safe value (for example openssl rand -hex 24) or put the
+  # full DSN in existingSecret.
   password: ""
   # -- Database name
   database: authplane
   # -- SSL mode: disable | require | verify-ca | verify-full
   sslmode: require
-  # -- Use a pre-existing Secret containing the full DSN
+  # -- Use a pre-existing Secret containing the full DSN. Also set host and port if
+  # you want the wait-for-postgres init container; without host it is skipped.
   existingSecret: ""
   # -- Key within the existing Secret that holds the DSN
   existingSecretKey: dsn
@@ -364,14 +395,23 @@ vault:
     auth:
       # -- Auth method: "token" or "approle"
       method: token
-      # -- Environment variable name holding the Vault token
+      # -- Environment variable name the chart fills with the Vault token (and the server reads)
       tokenEnv: VAULT_TOKEN
+      # -- Static Vault token (dev/testing only; use existingSecret in production)
+      token: ""
       approle:
-        # -- Env var name for AppRole role ID
-        roleIdEnv: ""
-        # -- Env var name for AppRole secret ID
-        secretIdEnv: ""
-    # -- Pre-existing Secret for data encryption Vault credentials
+        # -- Env var name the chart fills with the AppRole role ID
+        roleIdEnv: VAULT_ENC_ROLE_ID
+        # -- Env var name the chart fills with the AppRole secret ID
+        secretIdEnv: VAULT_ENC_SECRET_ID
+        # -- Inline AppRole role ID (dev/testing only)
+        roleId: ""
+        # -- Inline AppRole secret ID (dev/testing only)
+        secretId: ""
+    # -- Pre-existing Secret with keys: vault-token (method token) OR
+    # vault-approle-role-id + vault-approle-secret-id (method approle).
+    # With neither this nor an inline credential, the chart sets no credential
+    # variable and you must supply it yourself through extraEnv.
     existingSecret: ""
 
 # ---------------------------------------------------------------------------
@@ -422,6 +462,20 @@ serviceAccount:
 # -- Pod-level security context
 podSecurityContext:
   fsGroup: 65534
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Seconds Kubernetes waits after SIGTERM before it kills a pod. Empty uses the
+# cluster default (30). Set it above config.server.shutdown_wait plus your load
+# balancer's drain time, or kubelet kills the pod mid-drain.
+terminationGracePeriodSeconds: ""
+
+# -- Small image for the wait-for-postgres init container and the helm test pod.
+# Point it at a mirror in air-gapped clusters.
+waitImage:
+  repository: busybox
+  tag: "1.37"
+  pullPolicy: IfNotPresent
 
 # -- Container-level security context
 securityContext:
@@ -436,7 +490,9 @@ securityContext:
 # Service
 # ---------------------------------------------------------------------------
 service:
-  # -- Service type
+  # -- Service type of the public Service (port 9000). The Admin API has its own
+  # Service, <fullname>-admin, which is always ClusterIP; reach it through
+  # adminIngress (with an allowlist) or kubectl port-forward.
   type: ClusterIP
   # -- OAuth endpoint port
   port: 9000
